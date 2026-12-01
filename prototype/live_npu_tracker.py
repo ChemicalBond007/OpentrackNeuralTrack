@@ -400,6 +400,12 @@ def make_crop_rect_multiple_of(width: int, height: int, multiple: int) -> tuple[
     return ((width - new_w) // 2, (height - new_h) // 2, new_w, new_h)
 
 
+def tracking_crop(width: int, height: int) -> tuple[int, int, int, int]:
+    x, y, w, h = make_crop_rect_for_aspect(width, height)
+    dx, dy, w, h = make_crop_rect_multiple_of(w, h, 1 << (ImagePyramid.MAX_LEVELS - 1))
+    return x + dx, y + dy, w, h
+
+
 def prepare_camera_frame(frame: np.ndarray) -> np.ndarray:
     """Match `NeuralNetTracker::copy_frame`: 4:3 center-crop + multiple-of-8 center-crop."""
     if frame.ndim not in (2, 3):
@@ -412,16 +418,8 @@ def prepare_camera_frame(frame: np.ndarray) -> np.ndarray:
     if frame.ndim == 3 and frame.shape[2] == 1:
         frame = frame[:, :, 0]
 
-    img = frame
-    h, w = img.shape[:2]
-    if h * 4 != w * 3:
-        rx, ry, rw, rh = make_crop_rect_for_aspect(w, h, 4, 3)
-        img = img[ry : ry + rh, rx : rx + rw]
-        h, w = img.shape[:2]
-
-    multiplier = 1 << (ImagePyramid.MAX_LEVELS - 1)  # 8
-    rx, ry, rw, rh = make_crop_rect_multiple_of(w, h, multiplier)
-    img = img[ry : ry + rh, rx : rx + rw]
+    rx, ry, rw, rh = tracking_crop(frame.shape[1], frame.shape[0])
+    img = frame[ry : ry + rh, rx : rx + rw]
     return np.ascontiguousarray(img)
 
 
@@ -1173,49 +1171,59 @@ class OpenTrackUdpSender:
 # ---------------------------------------------------------------------------
 
 
-def _draw_outlined_text(
+def _draw_hud_panel(
     image: np.ndarray,
-    text: str,
-    org: tuple[int, int],
-    color: tuple[int, int, int] = (0, 255, 0),
-    scale: float = 0.52,
+    lines: Sequence[tuple[str, tuple[int, int, int]]],
+    *,
+    bottom: bool = False,
 ) -> None:
     _cv2 = _require_cv2()
-    _cv2.putText(image, text, org, _cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 3, _cv2.LINE_AA)
-    _cv2.putText(image, text, org, _cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, _cv2.LINE_AA)
+    h, w = image.shape[:2]
+    font = _cv2.FONT_HERSHEY_SIMPLEX
+    scale = 0.56 * min(w / 640, h / 480)
+    weight = max(1, round(scale))
+    pad = max(2, round(12 * scale))
+    sizes = [_cv2.getTextSize(text, font, scale, weight) for text, _ in lines]
+    longest = max(size[0] for size, _ in sizes)
+    if longest > w - 4 * pad:
+        scale *= max(1, w - 4 * pad) / longest
+        sizes = [_cv2.getTextSize(text, font, scale, weight) for text, _ in lines]
+    panel_w = max(size[0] for size, _ in sizes) + 2 * pad
+    row_h = max(size[1] + base for size, base in sizes) + pad
+    panel_h = len(lines) * row_h + pad
+    y = max(0, h - panel_h - pad) if bottom else pad
+    image[y:y + panel_h, pad:pad + panel_w] = (24, 24, 24)
+    for i, ((text, color), ((_, text_h), _)) in enumerate(zip(lines, sizes, strict=True)):
+        origin = (2 * pad, y + pad + i * row_h + text_h)
+        _cv2.putText(image, text, origin, font, scale, color, weight, _cv2.LINE_AA)
 
 
 def render_preview_frame(
     pipeline: LiveNeuralNetPipeline,
     result: FrameTrackResult,
-    preview_size: tuple[int, int] = (640, 480),
+    frame: np.ndarray,
     udp_sender: OpenTrackUdpSender | None = None,
 ) -> np.ndarray:
-    """Render OpenTrack gizmos (`preview.cpp`) plus FPS, pose latency, and localizer latency."""
+    """Draw diagnostics over the full camera frame, not the inference pyramid."""
     _cv2 = _require_cv2()
-    coarsest = pipeline.pyramid.coarsest_image()
-    ch, cw = coarsest.shape[:2]
-    pw, ph = preview_size
-    rx, ry, rw, rh = make_crop_rect_for_aspect(cw, ch, pw, ph)
-    cropped = coarsest[ry : ry + rh, rx : rx + rw]
-    preview = _cv2.resize(cropped, (pw, ph), interpolation=_cv2.INTER_NEAREST)
-    if preview.ndim == 2:
-        preview = _cv2.cvtColor(preview, _cv2.COLOR_GRAY2BGR)
+    ph, pw = frame.shape[:2]
+    if frame.ndim == 2 or frame.shape[2] == 1:
+        preview = _cv2.cvtColor(frame, _cv2.COLOR_GRAY2BGR)
+    elif frame.shape[2] == 4:
+        preview = _cv2.cvtColor(frame, _cv2.COLOR_BGRA2BGR)
     else:
-        preview = preview.copy()
+        preview = frame.copy()
 
-    off_x, off_y = -float(rx), -float(ry)
-    scale = float(pw) / float(rw)
+    ch, cw = pipeline.pyramid.coarsest_greyscale().shape[:2]
+    rx, ry, rw, rh = tracking_crop(pw, ph)
+    sx, sy = rw / cw, rh / ch
 
     def tx_pt(pt: tuple[float, float]) -> tuple[int, int]:
-        return (int((pt[0] + off_x) * scale), int((pt[1] + off_y) * scale))
+        return (round(rx + pt[0] * sx), round(ry + pt[1] * sy))
 
     def tx_rect(r: Rect2f) -> tuple[int, int, int, int]:
-        x0 = int(round((r.x + off_x) * scale))
-        y0 = int(round((r.y + off_y) * scale))
-        w0 = int(round(r.width * scale))
-        h0 = int(round(r.height * scale))
-        return (x0, y0, w0, h0)
+        x0, y0 = tx_pt((r.x, r.y))
+        return (x0, y0, round(r.width * sx), round(r.height * sy))
 
     if result.last_roi is not None:
         x0, y0, w0, h0 = tx_rect(result.last_roi)
@@ -1228,7 +1236,7 @@ def render_preview_frame(
         face = result.face
         c_px = tx_pt(face.center)
         if face.size >= 1.0:
-            _cv2.circle(preview, c_px, max(1, int(face.size * scale)), (255, 255, 255), 2)
+            _cv2.circle(preview, c_px, max(1, int(face.size * sx)), (255, 255, 255), 2)
         _cv2.circle(preview, c_px, 3, (255, 255, 255), -1)
 
         R_face = face.rotation.to_rot_mat_3x3(assume_unit=True)
@@ -1244,11 +1252,13 @@ def render_preview_frame(
         )
         _cv2.circle(preview, tx_pt(neck_xy), 5, (0, 0, 255), -1)
 
+    inset_width = 0
     if pipeline.settings.show_network_input:
         net_in = pipeline.pose_estimator.last_network_input()
         if net_in is not None:
             nh, nw = min(net_in.shape[0], ph), min(net_in.shape[1], pw)
             preview[:nh, :nw] = net_in[:nh, :nw]
+            inset_width = nw
 
     # HUD text lines: FPS, Pose latency, Localizer latency, 6DoF Pose, UDP
     loc_tag = "RUN" if result.ran_localizer else "IDLE"
@@ -1271,14 +1281,13 @@ def render_preview_frame(
         line3 = "Pose: TRACKING LOST"
         pose_color = (0, 165, 255)
 
-    y_base = ph - 56
-    _draw_outlined_text(preview, line1, (10, y_base), (0, 255, 0))
-    _draw_outlined_text(preview, line2, (10, y_base + 20), (255, 220, 0))
-    _draw_outlined_text(preview, line3, (10, y_base + 40), pose_color)
+    _draw_hud_panel(preview, ((line1, (240, 240, 240)), (line2, (240, 240, 240)), (line3, pose_color)),
+                    bottom=True)
 
     if udp_sender is not None:
         udp_line = f"UDP -> {udp_sender.host}:{udp_sender.port} ({udp_sender.packets_sent} pkts)"
-        _draw_outlined_text(preview, udp_line, (10, 22), (255, 255, 0))
+        if inset_width < pw:
+            _draw_hud_panel(preview[:, inset_width:], ((udp_line, (240, 240, 240)),))
 
     return preview
 
@@ -1575,6 +1584,7 @@ def run_tracker(args: argparse.Namespace) -> dict[str, Any]:
     pose_latencies: list[float] = []
     tracked_frames = 0
     last_preview: np.ndarray | None = None
+    last_preview_input: tuple[FrameTrackResult, np.ndarray] | None = None
     window_name = "OpenTrack NeuralNet Live Prototype (q / ESC to quit)"
     t_loop_start = time.perf_counter()
 
@@ -1622,14 +1632,23 @@ def run_tracker(args: argparse.Namespace) -> dict[str, Any]:
                 if udp_sender is not None:
                     udp_sender.send_pose(res.pose_data)
 
-            last_preview = render_preview_frame(pipeline, res, udp_sender=udp_sender)
-            if not args.headless:
-                _cv2.imshow(window_name, last_preview)
-                key = _cv2.waitKey(1) & 0xFF
-                if key in (27, ord("q"), ord("Q")):
-                    break
+            if args.headless:
+                if args.save_preview is not None:
+                    last_preview_input = (res, frame)
+                continue
+            if last_preview is None:
+                _cv2.namedWindow(window_name, _cv2.WINDOW_NORMAL | _cv2.WINDOW_KEEPRATIO)
+                _cv2.resizeWindow(window_name, frame.shape[1], frame.shape[0])
+            last_preview = render_preview_frame(pipeline, res, frame, udp_sender=udp_sender)
+            _cv2.imshow(window_name, last_preview)
+            key = _cv2.waitKey(1) & 0xFF
+            if key in (27, ord("q"), ord("Q")) or _cv2.getWindowProperty(window_name, _cv2.WND_PROP_VISIBLE) < 1:
+                break
 
         elapsed_s = max(1.0e-6, time.perf_counter() - t_loop_start)
+        if last_preview_input is not None:
+            result, frame = last_preview_input
+            last_preview = render_preview_frame(pipeline, result, frame, udp_sender=udp_sender)
         if args.save_preview is not None and last_preview is not None:
             args.save_preview.parent.mkdir(parents=True, exist_ok=True)
             _cv2.imwrite(str(args.save_preview), last_preview)

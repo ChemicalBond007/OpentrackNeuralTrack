@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 import socket
 import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -399,9 +401,30 @@ class OpenTrackUpstreamCppTestsParity(unittest.TestCase):
         self.assertLess(geodesic_deg, 15.0, f"Unexpectedly high geodesic error: {geodesic_deg:.2f} deg")
 
         # Verify HUD preview rendering succeeds and has expected 640x480x3 shape
-        hud = lnt.render_preview_frame(pipeline, r2)
+        hud = lnt.render_preview_frame(pipeline, r2, canvas)
         self.assertEqual(hud.shape, (480, 640, 3))
         self.assertEqual(hud.dtype, np.uint8)
+
+        # Verify original edge detail outside the 4:3 tracking crop and the ROI transform.
+        full = lnt.cv2.resize(canvas, (1440, 1080))
+        wide = np.full((1080, 1920, 3), 96, dtype=np.uint8)
+        wide[:, 240:1680] = full
+        wide[:, :200:2] = 123
+        result = replace(pipeline.process_frame(wide, now=10.032),
+                         last_roi=lnt.Rect2f(20, 90, 10, 10), last_localizer_roi=None)
+        old = wide.copy()
+        hud = lnt.render_preview_frame(pipeline, result, wide)
+        self.assertEqual(hud.shape, (1080, 1920, 3))
+        np.testing.assert_array_equal(hud[200:800, :200], old[200:800, :200])
+        np.testing.assert_array_equal(wide, old)
+        np.testing.assert_array_equal(hud[360, 320], (0, 255, 0))
+
+    def test_hud_only_draws_text_once_per_line(self):
+        image = np.full((480, 640, 3), 200, dtype=np.uint8)
+        with patch.object(lnt.cv2, "putText", wraps=lnt.cv2.putText) as put_text:
+            lnt._draw_hud_panel(image, (("First", (240, 240, 240)), ("Second", (0, 255, 0))))
+        self.assertEqual([call.args[1] for call in put_text.call_args_list], ["First", "Second"])
+        self.assertTrue(np.any(np.all(image == (24, 24, 24), axis=2)))
 
 
 if __name__ == "__main__":
