@@ -1,0 +1,9 @@
+/.cache/
+/tools/
+/deps/
+/external/
+/models/
+/prototype/.venv/
+/prototype/.npu_cache/
+__pycache__/
+*.compiled.onnx

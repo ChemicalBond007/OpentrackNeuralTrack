@@ -1,0 +1,1839 @@
+diff --git a/cmake/opentrack-i18n.cmake b/cmake/opentrack-i18n.cmake
+index 21284a0..3f28e79 100644
+--- a/cmake/opentrack-i18n.cmake
++++ b/cmake/opentrack-i18n.cmake
+@@ -8,6 +8,8 @@ add_custom_target(i18n-lupdate)
+ add_custom_target(i18n-lrelease DEPENDS i18n-lupdate)
+ add_custom_target(i18n ALL DEPENDS i18n-lrelease)
+ 
++option(OPENTRACK_UPDATE_TRANSLATIONS "Refresh translation source files during builds" ON)
++
+ function(otr_i18n_for_target_directory n)
+     set(k "opentrack-${n}")
+ 
+@@ -33,6 +35,10 @@ function(otr_i18n_for_target_directory n)
+         endif()
+     endforeach()
+ 
++    if(NOT OPENTRACK_UPDATE_TRANSLATIONS)
++        return()
++    endif()
++
+     add_custom_command(OUTPUT "${stamp}"
+                        COMMAND "${lupdate-binary}"
+                        -I "${CMAKE_SOURCE_DIR}"
+diff --git a/tracker-neuralnet/CMakeLists.txt b/tracker-neuralnet/CMakeLists.txt
+index 979d3fa..2466aca 100644
+--- a/tracker-neuralnet/CMakeLists.txt
++++ b/tracker-neuralnet/CMakeLists.txt
+@@ -7,11 +7,187 @@ endif()
+ #    set(opentrack-use-onnxruntime-avx-dispatch 0)
+ #endif()
+ 
++set(_otr_neuralnet_win_x64 FALSE)
++if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
++    if(CMAKE_GENERATOR_PLATFORM)
++        string(TOUPPER "${CMAKE_GENERATOR_PLATFORM}" _otr_nn_plat)
++    elseif(CMAKE_VS_PLATFORM_NAME)
++        string(TOUPPER "${CMAKE_VS_PLATFORM_NAME}" _otr_nn_plat)
++    elseif(CMAKE_SYSTEM_PROCESSOR)
++        string(TOUPPER "${CMAKE_SYSTEM_PROCESSOR}" _otr_nn_plat)
++    else()
++        set(_otr_nn_plat "X64")
++    endif()
++    if(_otr_nn_plat MATCHES "^(AMD64|X64|X86_64)$")
++        set(_otr_neuralnet_win_x64 TRUE)
++    endif()
++    unset(_otr_nn_plat)
++endif()
++
++if(_otr_neuralnet_win_x64)
++    option(OPENTRACK_USE_WINDOWS_ML "Enable Windows ML NPU support for tracker-neuralnet" ON)
++else()
++    option(OPENTRACK_USE_WINDOWS_ML "Enable Windows ML NPU support for tracker-neuralnet" OFF)
++endif()
++set(WindowsML_DIR "" CACHE PATH "Root or CMake config directory of the Microsoft.Windows.AI.MachineLearning package")
++
+ find_package(OpenCV QUIET)
+ find_package(OpenMP QUIET) # Used to control number of onnx threads.
+-find_package(ONNXRuntime QUIET)
+ 
+-if(OpenCV_FOUND AND ONNXRuntime_FOUND AND OpenMP_FOUND)
++set(HAVE_WINDOWS_ML FALSE)
++if(_otr_neuralnet_win_x64 AND OPENTRACK_USE_WINDOWS_ML)
++    set(_winml_config_hints "")
++    set(_winml_root_hints "")
++    if(WindowsML_DIR)
++        file(TO_CMAKE_PATH "${WindowsML_DIR}" _winml_dir_norm)
++        get_filename_component(_winml_dir_parent2 "${_winml_dir_norm}/../.." ABSOLUTE)
++        list(APPEND _winml_config_hints
++            "${_winml_dir_norm}"
++            "${_winml_dir_norm}/build/cmake"
++            "${_winml_dir_norm}/buildTransitive/cmake"
++        )
++        list(APPEND _winml_root_hints
++            "${_winml_dir_norm}"
++            "${_winml_dir_parent2}"
++        )
++    endif()
++
++    if(MSVC)
++        find_package(microsoft.windows.ai.machinelearning CONFIG QUIET
++            HINTS ${_winml_config_hints}
++            CMAKE_FIND_ROOT_PATH_BOTH
++        )
++    elseif(NOT WindowsML_DIR)
++        find_package(microsoft.windows.ai.machinelearning CONFIG QUIET
++            CMAKE_FIND_ROOT_PATH_BOTH
++        )
++        if(TARGET WindowsML::Api AND TARGET WindowsML::OnnxRuntime)
++            get_target_property(_winml_api_loc WindowsML::Api IMPORTED_LOCATION)
++            get_target_property(_winml_ort_loc WindowsML::OnnxRuntime IMPORTED_LOCATION)
++            if(_winml_api_loc)
++                set_target_properties(WindowsML::Api PROPERTIES IMPORTED_IMPLIB "${_winml_api_loc}")
++            endif()
++            if(_winml_ort_loc)
++                set_target_properties(WindowsML::OnnxRuntime PROPERTIES IMPORTED_IMPLIB "${_winml_ort_loc}")
++            endif()
++        endif()
++    endif()
++
++    if(NOT (TARGET WindowsML::Api AND TARGET WindowsML::OnnxRuntime) AND _winml_root_hints)
++        unset(_winml_inc_dir CACHE)
++        unset(_winml_ort_inc_dir CACHE)
++        unset(_winml_api_dll CACHE)
++        unset(_winml_ort_dll CACHE)
++        unset(_winml_api_lib CACHE)
++        unset(_winml_ort_lib CACHE)
++
++        find_path(_winml_inc_dir WinMLEpCatalog.h
++            HINTS ${_winml_root_hints}
++            PATH_SUFFIXES "include" "build/native/include"
++            NO_DEFAULT_PATH
++        )
++        find_path(_winml_ort_inc_dir onnxruntime_cxx_api.h
++            HINTS ${_winml_root_hints}
++            PATH_SUFFIXES
++                "include/winml"
++                "build/native/include"
++                "include/onnxruntime/core/session"
++                "include/onnxruntime"
++                "include"
++            NO_DEFAULT_PATH
++        )
++        find_file(_winml_api_dll
++            NAMES "Microsoft.Windows.AI.MachineLearning.dll"
++            HINTS ${_winml_root_hints}
++            PATH_SUFFIXES "runtimes/win-x64/native" "bin" "lib"
++            NO_DEFAULT_PATH
++        )
++        find_file(_winml_ort_dll
++            NAMES "onnxruntime.dll"
++            HINTS ${_winml_root_hints}
++            PATH_SUFFIXES "runtimes/win-x64/native" "bin" "lib"
++            NO_DEFAULT_PATH
++        )
++
++        if(MSVC)
++            find_file(_winml_api_lib
++                NAMES "Microsoft.Windows.AI.MachineLearning.lib"
++                HINTS ${_winml_root_hints}
++                PATH_SUFFIXES "lib/native/x64" "runtimes/win-x64/native" "lib"
++                NO_DEFAULT_PATH
++            )
++            find_file(_winml_ort_lib
++                NAMES "onnxruntime.lib"
++                HINTS ${_winml_root_hints}
++                PATH_SUFFIXES "lib/native/x64" "runtimes/win-x64/native" "lib"
++                NO_DEFAULT_PATH
++            )
++            if(_winml_inc_dir AND _winml_ort_inc_dir AND _winml_api_dll AND _winml_ort_dll AND _winml_api_lib AND _winml_ort_lib)
++                if(NOT TARGET WindowsML::Api)
++                    add_library(WindowsML::Api SHARED IMPORTED)
++                    set_target_properties(WindowsML::Api PROPERTIES
++                        INTERFACE_INCLUDE_DIRECTORIES "${_winml_inc_dir}"
++                        IMPORTED_IMPLIB "${_winml_api_lib}"
++                        IMPORTED_LOCATION "${_winml_api_dll}"
++                    )
++                endif()
++                if(NOT TARGET WindowsML::OnnxRuntime)
++                    add_library(WindowsML::OnnxRuntime SHARED IMPORTED)
++                    set_target_properties(WindowsML::OnnxRuntime PROPERTIES
++                        INTERFACE_INCLUDE_DIRECTORIES "${_winml_ort_inc_dir}"
++                        IMPORTED_IMPLIB "${_winml_ort_lib}"
++                        IMPORTED_LOCATION "${_winml_ort_dll}"
++                    )
++                endif()
++            endif()
++        else()
++            if(_winml_inc_dir AND _winml_ort_inc_dir AND _winml_api_dll AND _winml_ort_dll)
++                if(NOT TARGET WindowsML::Api)
++                    add_library(WindowsML::Api SHARED IMPORTED)
++                    set_target_properties(WindowsML::Api PROPERTIES
++                        INTERFACE_INCLUDE_DIRECTORIES "${_winml_inc_dir}"
++                        IMPORTED_IMPLIB "${_winml_api_dll}"
++                        IMPORTED_LOCATION "${_winml_api_dll}"
++                    )
++                endif()
++                if(NOT TARGET WindowsML::OnnxRuntime)
++                    add_library(WindowsML::OnnxRuntime SHARED IMPORTED)
++                    set_target_properties(WindowsML::OnnxRuntime PROPERTIES
++                        INTERFACE_INCLUDE_DIRECTORIES "${_winml_ort_inc_dir}"
++                        IMPORTED_IMPLIB "${_winml_ort_dll}"
++                        IMPORTED_LOCATION "${_winml_ort_dll}"
++                    )
++                endif()
++            endif()
++        endif()
++
++        mark_as_advanced(
++            _winml_inc_dir _winml_ort_inc_dir
++            _winml_api_dll _winml_ort_dll
++            _winml_api_lib _winml_ort_lib
++        )
++    endif()
++
++    if(TARGET WindowsML::Api AND TARGET WindowsML::OnnxRuntime)
++        get_target_property(_winml_api_check_dll WindowsML::Api IMPORTED_LOCATION)
++        get_target_property(_winml_ort_check_dll WindowsML::OnnxRuntime IMPORTED_LOCATION)
++        if(_winml_api_check_dll AND _winml_ort_check_dll AND EXISTS "${_winml_api_check_dll}" AND EXISTS "${_winml_ort_check_dll}")
++            set(HAVE_WINDOWS_ML TRUE)
++        endif()
++    endif()
++endif()
++
++if(NOT HAVE_WINDOWS_ML)
++    find_package(ONNXRuntime QUIET)
++endif()
++
++if(OpenCV_FOUND AND OpenMP_FOUND AND (HAVE_WINDOWS_ML OR ONNXRuntime_FOUND))
++    configure_file(
++        "${CMAKE_CURRENT_SOURCE_DIR}/config.h.in"
++        "${CMAKE_CURRENT_BINARY_DIR}/tracker-neuralnet-config.h"
++        @ONLY
++    )
++
+     if(MSVC)
+         add_compile_options(-EHsc)
+         add_definitions(-D_HAS_EXCEPTIONS=1)
+@@ -19,9 +195,35 @@ if(OpenCV_FOUND AND ONNXRuntime_FOUND AND OpenMP_FOUND)
+ 
+     otr_module(tracker-neuralnet)
+ 
+-    target_link_libraries(${self} PRIVATE onnxruntime::onnxruntime)
+-    otr_install_pdb_for_imported_target(onnxruntime::onnxruntime)
+-    if(WIN32)
++    if(HAVE_WINDOWS_ML)
++        get_target_property(_winml_ort_inc WindowsML::OnnxRuntime INTERFACE_INCLUDE_DIRECTORIES)
++        get_target_property(_winml_api_inc WindowsML::Api INTERFACE_INCLUDE_DIRECTORIES)
++        if(_winml_ort_inc)
++            target_include_directories(${self} BEFORE PRIVATE ${_winml_ort_inc})
++        endif()
++        if(_winml_api_inc)
++            target_include_directories(${self} BEFORE PRIVATE ${_winml_api_inc})
++        endif()
++        target_link_libraries(${self} PRIVATE
++            WindowsML::OnnxRuntime
++            WindowsML::Api
++            setupapi
++            ole32
++        )
++        otr_install_pdb_for_imported_target(WindowsML::OnnxRuntime)
++        otr_install_pdb_for_imported_target(WindowsML::Api)
++        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/winml-compiler/CMakeLists.txt")
++            add_subdirectory(winml-compiler)
++            if(TARGET opentrack-winml-compile AND _winml_ort_inc)
++                target_include_directories(opentrack-winml-compile BEFORE PRIVATE ${_winml_ort_inc})
++            endif()
++        endif()
++    else()
++        target_link_libraries(${self} PRIVATE onnxruntime::onnxruntime)
++        otr_install_pdb_for_imported_target(onnxruntime::onnxruntime)
++    endif()
++
++    if(WIN32 AND NOT HAVE_WINDOWS_ML)
+         target_compile_definitions(${self} PRIVATE ORT_API_MANUAL_INIT)
+     endif()
+ 
+@@ -54,7 +256,10 @@ if(OpenCV_FOUND AND ONNXRuntime_FOUND AND OpenMP_FOUND)
+         PERMISSIONS ${opentrack-perms-file}
+         )
+ 
+-    if(WIN32)
++    if(HAVE_WINDOWS_ML)
++        otr_install_lib(WindowsML::OnnxRuntime ".")
++        otr_install_lib(WindowsML::Api ".")
++    elseif(WIN32)
+         if(NOT opentrack-use-onnxruntime-avx-dispatch)
+             otr_install_lib("${ONNXRuntime_RUNTIME}" ".")
+         endif()
+diff --git a/tracker-neuralnet/config.h.in b/tracker-neuralnet/config.h.in
+new file mode 100644
+index 0000000..c3b9734
+--- /dev/null
++++ b/tracker-neuralnet/config.h.in
+@@ -0,0 +1,3 @@
++#pragma once
++
++#cmakedefine HAVE_WINDOWS_ML
+diff --git a/tracker-neuralnet/env.cpp b/tracker-neuralnet/env.cpp
+index 64fa43e..34a8f26 100644
+--- a/tracker-neuralnet/env.cpp
++++ b/tracker-neuralnet/env.cpp
+@@ -1,7 +1,9 @@
++#include "tracker-neuralnet-config.h"
+ #include "compat/library-path.hpp"
+ #include "ftnoir_tracker_neuralnet.h"
+ #include <QLibrary>
+ #include <cstdlib>
++#include <mutex>
+ #include <onnxruntime_cxx_api.h>
+ 
+ namespace neuralnet_tracker_ns
+@@ -10,40 +12,62 @@ namespace neuralnet_tracker_ns
+ void NeuralNetTracker::maybe_load_onnxruntime_dynamically()
+ {
+ #if defined ORT_API_MANUAL_INIT
+-    QLibrary lib;
+-    lib.setLoadHints(QLibrary::PreventUnloadHint);
+-    lib.setFileName(
+-        OPENTRACK_BASE_PATH + OPENTRACK_LIBRARY_PATH
+-        "onnxruntime" "." OPENTRACK_LIBRARY_EXTENSION);
+-    qDebug() << "tracker/nn: loading onnxruntime library" << lib.fileName();
+-    if (!lib.load())
++    static std::once_flag init_once;
++    std::call_once(init_once, []()
+     {
+-        qDebug().nospace() << "tracker/nn: can't load onnxruntime library "
+-                           << ": " << lib.errorString() << ". now crashing.";
+-        std::abort();
+-    }
++        const QString root_lib =
++            OPENTRACK_BASE_PATH + "/onnxruntime." OPENTRACK_LIBRARY_EXTENSION;
++        const QString module_lib =
++            OPENTRACK_BASE_PATH + OPENTRACK_LIBRARY_PATH
++            "onnxruntime." OPENTRACK_LIBRARY_EXTENSION;
+ 
+-    auto* fn_OrtGetApiBase = (void*)lib.resolve("OrtGetApiBase");
+-    if (!fn_OrtGetApiBase)
+-    {
+-        qDebug().nospace() << "tracker/nn: can't find OrtGetApiBase in onnxruntime: " << lib.errorString() << ". now crashing.";
+-        std::abort();
+-    }
+-    using OrtGetApiBase_t = const OrtApiBase*(ORT_API_CALL*)(void);
+-    const auto* ort_base = reinterpret_cast<OrtGetApiBase_t>(fn_OrtGetApiBase)();
+-    if (!ort_base)
+-    {
+-        qDebug().nospace() << "tracker/nn: can't find ort API base in onnxruntime: " << lib.errorString() << ". now crashing.";
+-        std::abort();
+-    }
+-    const auto* ort_api = ort_base->GetApi(ORT_API_VERSION);
+-    if (!ort_api)
+-    {
+-        qDebug().nospace() << "tracker/nn: can't find ort API in onnxruntime: " << lib.errorString() << ". now crashing.";
+-        std::abort();
+-    }
++        QLibrary lib;
++        lib.setLoadHints(QLibrary::PreventUnloadHint);
++#ifdef HAVE_WINDOWS_ML
++        const QString primary = root_lib;
++        const QString fallback = module_lib;
++#else
++        const QString primary = module_lib;
++        const QString fallback = root_lib;
++#endif
++        lib.setFileName(primary);
++        qDebug() << "tracker/nn: loading onnxruntime library" << lib.fileName();
++        if (!lib.load())
++        {
++            const QString primary_err = lib.errorString();
++            lib.setFileName(fallback);
++            qDebug() << "tracker/nn: retrying onnxruntime library" << lib.fileName();
++            if (!lib.load())
++            {
++                qDebug().nospace() << "tracker/nn: can't load onnxruntime library ("
++                                   << primary << ": " << primary_err << "; "
++                                   << fallback << ": " << lib.errorString() << "). now crashing.";
++                std::abort();
++            }
++        }
++
++        auto* fn_OrtGetApiBase = (void*)lib.resolve("OrtGetApiBase");
++        if (!fn_OrtGetApiBase)
++        {
++            qDebug().nospace() << "tracker/nn: can't find OrtGetApiBase in onnxruntime: " << lib.errorString() << ". now crashing.";
++            std::abort();
++        }
++        using OrtGetApiBase_t = const OrtApiBase*(ORT_API_CALL*)(void);
++        const auto* ort_base = reinterpret_cast<OrtGetApiBase_t>(fn_OrtGetApiBase)();
++        if (!ort_base)
++        {
++            qDebug().nospace() << "tracker/nn: can't find ort API base in onnxruntime: " << lib.errorString() << ". now crashing.";
++            std::abort();
++        }
++        const auto* ort_api = ort_base->GetApi(ORT_API_VERSION);
++        if (!ort_api)
++        {
++            qDebug().nospace() << "tracker/nn: can't find ort API in onnxruntime: " << lib.errorString() << ". now crashing.";
++            std::abort();
++        }
+ 
+-    Ort::InitApi(ort_api);
++        Ort::InitApi(ort_api);
++    });
+ #endif
+ }
+ 
+diff --git a/tracker-neuralnet/ftnoir_tracker_neuralnet.cpp b/tracker-neuralnet/ftnoir_tracker_neuralnet.cpp
+index d81b51c..ad2cc2e 100644
+--- a/tracker-neuralnet/ftnoir_tracker_neuralnet.cpp
++++ b/tracker-neuralnet/ftnoir_tracker_neuralnet.cpp
+@@ -28,12 +28,16 @@
+ #include <QFile>
+ #include <QFileDialog>
+ #include <QFileInfo>
++#include <QMetaObject>
+ #include <QMutexLocker>
++#include <QPointer>
++#include <QSignalBlocker>
+ 
+ #include <algorithm>
+ #include <chrono>
+ #include <cmath>
+ #include <cstdio>
++#include <mutex>
+ #include <stdexcept>
+ #include <string>
+ #include <unordered_map>
+@@ -55,7 +59,7 @@ using vec2 = vec<2>;
+ using vec3 = vec<3>;
+ using mat33 = mat<3, 3>;
+ 
+-#if _MSC_VER
++#ifdef _WIN32
+ std::wstring convert(const QString& s)
+ {
+     return s.toStdWString();
+@@ -67,6 +71,13 @@ std::string convert(const QString& s)
+ }
+ #endif
+ 
++#ifdef HAVE_WINDOWS_ML
++namespace
++{
++std::mutex g_winml_worker_mutex;
++}
++#endif
++
+ QDir get_default_model_directory()
+ {
+     return QDir(OPENTRACK_BASE_PATH + "/" OPENTRACK_LIBRARY_PATH "models");
+@@ -431,7 +442,7 @@ bool NeuralNetTracker::detect()
+         }
+     }
+ 
+-    if (!last_roi_)
++    if (!last_roi_ || !poseestimator_)
+     {
+         // Last iteration the tracker failed to generate a trustworthy
+         // roi and the localizer also cannot find a face.
+@@ -449,6 +460,14 @@ bool NeuralNetTracker::detect()
+ 
+     auto face = poseestimator_->run(pyramid_.greyscale(input_depth), input_roi);
+     inference_time += poseestimator_->last_inference_time_millis();
++
++#ifdef HAVE_WINDOWS_ML
++    if (!face && poseestimator_->had_inference_error() && fallback_poseestimator_to_cpu())
++    {
++        face = poseestimator_->run(pyramid_.greyscale(input_depth), input_roi);
++        inference_time += poseestimator_->last_inference_time_millis();
++    }
++#endif
+     
+     if (!face)
+     {
+@@ -487,7 +506,7 @@ void NeuralNetTracker::draw_gizmos(const std::optional<PoseEstimator::Face>& fac
+     const auto& reference_image = pyramid_.coarsest_greyscale();
+     preview_.draw_gizmos(face, last_roi_, last_localizer_roi_, world_to_image(pose.t, reference_image.size(), intrinsics_));
+ 
+-    if (settings_.show_network_input)
++    if (settings_.show_network_input && poseestimator_)
+     {
+         cv::Mat netinput = poseestimator_->last_network_input();
+         preview_.overlay_netinput(netinput);
+@@ -567,6 +586,19 @@ module_status NeuralNetTracker::start_tracker(QFrame* videoframe)
+     return status_ok();
+ }
+ 
++Ort::SessionOptions NeuralNetTracker::make_cpu_session_options() const
++{
++    auto opts = Ort::SessionOptions{};
++    // In older versions of the ONNX-RT there is a warning which says to control number of threads via OpenMP.
++    // However, recently, OpenMP support was removed. Then this setting should work.
++    opts.SetIntraOpNumThreads(num_threads_);
++    opts.SetInterOpNumThreads(1);
++    // don't busy-wait between frames
++    opts.AddConfigEntry("session.intra_op.allow_spinning", "0");
++    opts.AddConfigEntry("session.inter_op.allow_spinning", "0");
++    return opts;
++}
++
+ bool NeuralNetTracker::load_and_initialize_model()
+ {
+     const QString localizer_model_path_enc = OPENTRACK_BASE_PATH + "/" OPENTRACK_LIBRARY_PATH "/models/head-localizer.onnx";
+@@ -578,20 +610,47 @@ bool NeuralNetTracker::load_and_initialize_model()
+     {
+         env_ = Ort::Env{ OrtLoggingLevel::ORT_LOGGING_LEVEL_ERROR, "tracker-neuralnet" };
+ 
+-        auto opts = Ort::SessionOptions{};
+-        // In older versions of the ONNX-RT there is a warning which says to control number of threads via OpenMP.
+-        // However, recently, OpenMP support was removed. Then this setting should work.
+-        opts.SetIntraOpNumThreads(num_threads_);
+-        opts.SetInterOpNumThreads(1);
+-        // don't busy-wait between frames
+-        opts.AddConfigEntry("session.intra_op.allow_spinning", "0");
+-        opts.AddConfigEntry("session.inter_op.allow_spinning", "0");
++        auto opts = make_cpu_session_options();
+         allocator_info_ = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+ 
+         localizer_.emplace(allocator_info_, Ort::Session{ env_, convert(localizer_model_path_enc).c_str(), opts });
+ 
+         qDebug() << "Loading pose net " << poseestimator_model_path_enc;
++#ifdef HAVE_WINDOWS_ML
++        bool loaded_npu = false;
++        QString backend = QStringLiteral("CPU");
++        const QString selection = settings_.inference_device().toString();
++        try
++        {
++            std::optional<winml::PoseSession> npu_pose;
++            {
++                std::lock_guard lock(g_winml_worker_mutex);
++                npu_pose = winml::create_pose_session(env_, opts, poseestimator_model_path_enc, selection);
++            }
++            if (npu_pose)
++            {
++                poseestimator_.emplace(allocator_info_, std::move(npu_pose->session), npu_pose->model_version);
++                backend = npu_pose->backend;
++                loaded_npu = true;
++            }
++        }
++        catch (const std::exception& e)
++        {
++            qDebug() << "tracker/nn: Windows ML pose session initialization failed, falling back to CPU:" << e.what();
++            poseestimator_.reset();
++        }
++        if (!loaded_npu)
++        {
++            poseestimator_.emplace(allocator_info_, Ort::Session{ env_, convert(poseestimator_model_path_enc).c_str(), opts });
++            backend = QStringLiteral("CPU");
++        }
++        {
++            QMutexLocker lck{ &stats_mtx_ };
++            backend_ = backend;
++        }
++#else
+         poseestimator_.emplace(allocator_info_, Ort::Session{ env_, convert(poseestimator_model_path_enc).c_str(), opts });
++#endif
+     }
+     catch (const Ort::Exception& e)
+     {
+@@ -607,6 +666,32 @@ bool NeuralNetTracker::load_and_initialize_model()
+     return true;
+ }
+ 
++#ifdef HAVE_WINDOWS_ML
++bool NeuralNetTracker::fallback_poseestimator_to_cpu()
++{
++    {
++        QMutexLocker lck{ &stats_mtx_ };
++        if (backend_.isEmpty() || backend_.startsWith(QStringLiteral("CPU")))
++            return false;
++        backend_ = QStringLiteral("CPU");
++    }
++
++    try
++    {
++        const auto opts = make_cpu_session_options();
++        poseestimator_.emplace(allocator_info_, Ort::Session{ env_, convert(get_posenet_filename()).c_str(), opts });
++        qDebug() << "tracker/nn: recovered pose model on CPU after NPU runtime error";
++        return true;
++    }
++    catch (const std::exception& e)
++    {
++        qDebug() << "tracker/nn: CPU fallback failed:" << e.what();
++        poseestimator_.reset();
++        return false;
++    }
++}
++#endif
++
+ bool NeuralNetTracker::open_camera()
+ {
+     int rint = std::clamp(*settings_.resolution, 0, (int)std::size(resolution_choices) - 1);
+@@ -778,11 +863,19 @@ Affine NeuralNetTracker::pose()
+     return last_pose_affine_;
+ }
+ 
++#ifdef HAVE_WINDOWS_ML
++std::tuple<cv::Size, double, double, QString> NeuralNetTracker::stats() const
++{
++    QMutexLocker lck(&stats_mtx_);
++    return { resolution_, fps_, inference_time_, backend_ };
++}
++#else
+ std::tuple<cv::Size, double, double> NeuralNetTracker::stats() const
+ {
+     QMutexLocker lck(&stats_mtx_);
+     return { resolution_, fps_, inference_time_ };
+ }
++#endif
+ 
+ QString NeuralNetTracker::get_posenet_filename() const
+ {
+@@ -812,6 +905,149 @@ void NeuralNetDialog::make_resolution_combobox()
+     }
+ }
+ 
++#ifdef HAVE_WINDOWS_ML
++void NeuralNetDialog::populate_inference_devices(const QList<winml::DeviceChoice>& devices, bool discovery_complete)
++{
++    QString desired = settings_.inference_device().toString();
++    if (desired.isEmpty())
++        desired = QStringLiteral("auto_npu");
++
++    QSignalBlocker blocker(ui_.inferenceDevice);
++    ui_.inferenceDevice->clear();
++    ui_.inferenceDevice->addItem(tr("Auto (Prefer NPU)"), QVariant(QStringLiteral("auto_npu")));
++    ui_.inferenceDevice->addItem(tr("CPU"), QVariant(QStringLiteral("cpu")));
++
++    for (const auto& device : devices)
++        ui_.inferenceDevice->addItem(device.label, QVariant(device.value));
++
++    int idx = ui_.inferenceDevice->findData(QVariant(desired));
++    if (idx == -1)
++    {
++        const QString fallback_label = discovery_complete
++            ? tr("%1 (unavailable)").arg(desired)
++            : desired;
++        ui_.inferenceDevice->addItem(fallback_label, QVariant(desired));
++        idx = ui_.inferenceDevice->count() - 1;
++    }
++    ui_.inferenceDevice->setCurrentIndex(idx);
++}
++
++void NeuralNetDialog::set_npu_status(const QString& text, const QString& tooltip)
++{
++    ui_.npuStatusLabel->setText(text);
++    ui_.npuStatusLabel->setToolTip(tooltip.isEmpty() ? text : tooltip);
++    ui_.npuStatusLabel->setVisible(!text.isEmpty());
++}
++
++void NeuralNetDialog::start_device_discovery()
++{
++    if (npu_busy_)
++        return;
++    npu_busy_ = true;
++    ui_.prepareNpuButton->setEnabled(false);
++    set_npu_status(tr("Checking..."));
++
++    auto discovery = std::make_shared<winml::Discovery>();
++    auto error = std::make_shared<QString>();
++    QThread* worker = QThread::create([discovery, error]()
++    {
++        std::lock_guard lock(g_winml_worker_mutex);
++        NeuralNetTracker::maybe_load_onnxruntime_dynamically();
++        try
++        {
++            *discovery = winml::discover_devices();
++        }
++        catch (const std::exception& e)
++        {
++            *error = QString::fromUtf8(e.what());
++            qDebug() << "tracker/nn: Windows ML discovery error:" << *error;
++        }
++    });
++    connect(worker, &QThread::finished, this, [this, discovery, error]()
++    {
++        apply_discovery(*discovery, *error);
++    }, Qt::QueuedConnection);
++    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
++    worker->start();
++}
++
++void NeuralNetDialog::apply_discovery(const winml::Discovery& discovery, const QString& error)
++{
++    npu_busy_ = false;
++    discovered_devices_ = discovery.devices;
++    discovery_complete_ = true;
++    populate_inference_devices(discovered_devices_, discovery_complete_);
++    ui_.prepareNpuButton->setVisible(discovery.needs_preparation);
++    ui_.prepareNpuButton->setEnabled(discovery.needs_preparation);
++
++    if (!error.isEmpty())
++        set_npu_status(tr("Discovery failed"), error);
++    else if (discovery.needs_preparation)
++        set_npu_status(tr("NPU setup available"));
++    else
++        set_npu_status({});
++}
++
++void NeuralNetDialog::onPrepareNpu()
++{
++    if (npu_busy_)
++        return;
++    npu_busy_ = true;
++    ui_.prepareNpuButton->setEnabled(false);
++    set_npu_status(tr("Preparing NPU..."));
++
++    auto discovery = std::make_shared<winml::Discovery>();
++    auto error = std::make_shared<QString>();
++    QThread* worker = QThread::create([discovery, error]()
++    {
++        std::lock_guard lock(g_winml_worker_mutex);
++        NeuralNetTracker::maybe_load_onnxruntime_dynamically();
++        try
++        {
++            *error = winml::prepare_npu_providers();
++        }
++        catch (const std::exception& e)
++        {
++            *error = QString::fromUtf8(e.what());
++        }
++        try
++        {
++            *discovery = winml::discover_devices();
++        }
++        catch (const std::exception& e)
++        {
++            if (error->isEmpty())
++                *error = QString::fromUtf8(e.what());
++        }
++    });
++    connect(worker, &QThread::finished, this, [this, discovery, error]()
++    {
++        finish_prepare_npu(*discovery, *error);
++    }, Qt::QueuedConnection);
++    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
++    worker->start();
++}
++
++void NeuralNetDialog::finish_prepare_npu(const winml::Discovery& discovery, const QString& error)
++{
++    npu_busy_ = false;
++    discovered_devices_ = discovery.devices;
++    discovery_complete_ = true;
++    populate_inference_devices(discovered_devices_, discovery_complete_);
++    ui_.prepareNpuButton->setVisible(discovery.needs_preparation);
++    ui_.prepareNpuButton->setEnabled(discovery.needs_preparation);
++
++    if (!error.isEmpty())
++        set_npu_status(tr("Prepare failed"), error);
++    else if (!discovery.devices.isEmpty())
++        set_npu_status(tr("NPU ready"));
++    else if (discovery.needs_preparation)
++        set_npu_status(tr("NPU setup available"));
++    else
++        set_npu_status({});
++}
++#endif
++
+ NeuralNetDialog::NeuralNetDialog() : trans_calib_(1, 2)
+ {
+     ui_.setupUi(this);
+@@ -837,6 +1073,27 @@ NeuralNetDialog::NeuralNetDialog() : trans_calib_(1, 2)
+     tie_setting(settings_.posenet_file, ui_.posenetFileDisplay);
+     tie_setting(settings_.internal_filter_enabled, ui_.internal_filter_enabled);
+ 
++#ifdef HAVE_WINDOWS_ML
++    populate_inference_devices(discovered_devices_, discovery_complete_);
++    connect(ui_.inferenceDevice, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
++            this, [this](int idx)
++            {
++                if (idx >= 0)
++                    settings_.inference_device = ui_.inferenceDevice->itemData(idx);
++            });
++    connect(&settings_.inference_device, value_::value_changed<QVariant>(),
++            this, [this](const QVariant&)
++            {
++                populate_inference_devices(discovered_devices_, discovery_complete_);
++            },
++            settings_.inference_device.SAFE_CONNTYPE);
++    connect(ui_.prepareNpuButton, &QPushButton::clicked, this, &NeuralNetDialog::onPrepareNpu);
++    start_device_discovery();
++#else
++    ui_.inference_device_line->setVisible(false);
++    ui_.inference_device_frame->setVisible(false);
++#endif
++
+     connect(ui_.buttonBox, SIGNAL(accepted()), this, SLOT(doOK()));
+     connect(ui_.buttonBox, SIGNAL(rejected()), this, SLOT(doCancel()));
+     connect(ui_.camera_settings, SIGNAL(clicked()), this, SLOT(camera_settings()));
+@@ -862,6 +1119,9 @@ void NeuralNetDialog::save()
+ void NeuralNetDialog::reload()
+ {
+     settings_.b->reload();
++#ifdef HAVE_WINDOWS_ML
++    populate_inference_devices(discovered_devices_, discovery_complete_);
++#endif
+ }
+ 
+ void NeuralNetDialog::doOK()
+@@ -923,8 +1183,18 @@ void NeuralNetDialog::status_poll()
+     }
+     else
+     {
++#ifdef HAVE_WINDOWS_ML
++        auto [res, fps, inference_time, backend] = tracker_->stats();
++        status = tr("%1x%2 @ %3 FPS / Inference: %4 ms (%5)")
++                     .arg(res.width)
++                     .arg(res.height)
++                     .arg(int(fps))
++                     .arg(inference_time, 0, 'f', 1)
++                     .arg(backend.isEmpty() ? tr("CPU") : backend);
++#else
+         auto [res, fps, inference_time] = tracker_->stats();
+         status = tr("%1x%2 @ %3 FPS / Inference: %4 ms").arg(res.width).arg(res.height).arg(int(fps)).arg(inference_time, 0, 'f', 1);
++#endif
+     }
+     ui_.resolution_display->setText(status);
+ }
+diff --git a/tracker-neuralnet/ftnoir_tracker_neuralnet.h b/tracker-neuralnet/ftnoir_tracker_neuralnet.h
+index 62f5353..3b4f4d6 100644
+--- a/tracker-neuralnet/ftnoir_tracker_neuralnet.h
++++ b/tracker-neuralnet/ftnoir_tracker_neuralnet.h
+@@ -7,10 +7,15 @@
+ 
+ #pragma once
+ 
++#include "tracker-neuralnet-config.h"
+ #include "deadzone_filter.h"
+ #include "model_adapters.h"
+ #include "preview.h"
+ #include "ui_neuralnet-trackercontrols.h"
++#ifdef HAVE_WINDOWS_ML
++#include "winml_ep_manager.h"
++#include <QVariant>
++#endif
+ 
+ #include "api/plugin-api.hpp"
+ #include "compat/timer.hpp"
+@@ -93,6 +98,9 @@ struct Settings : opts
+     value<double> deadzone_hardness{ b, "deadzone-hardness", 1.5 };
+     value<QString> posenet_file{ b, "posenet-file", "head-pose-0.5-small.onnx" };
+     value<bool> internal_filter_enabled{ b, "internal-filter-enabled", true };
++#ifdef HAVE_WINDOWS_ML
++    value<QVariant> inference_device{ b, "execution-provider", QVariant() };
++#endif
+     Settings();
+ };
+ 
+@@ -144,7 +152,12 @@ public:
+     void data(double* data) override;
+     void run() override;
+     Affine pose();
++#ifdef HAVE_WINDOWS_ML
++    std::tuple<cv::Size, double, double, QString> stats() const;
++#else
+     std::tuple<cv::Size, double, double> stats() const;
++#endif
++    static void maybe_load_onnxruntime_dynamically();
+ 
+     QMutex camera_mtx_;
+     std::unique_ptr<video::impl::camera> camera_;
+@@ -153,8 +166,11 @@ private:
+     bool detect();
+     bool open_camera();
+     void copy_frame(const video::frame& frame, cv::Mat& dest) const;
+-    static void maybe_load_onnxruntime_dynamically();
++    Ort::SessionOptions make_cpu_session_options() const;
+     bool load_and_initialize_model();
++#ifdef HAVE_WINDOWS_ML
++    bool fallback_poseestimator_to_cpu();
++#endif
+     void draw_gizmos(const std::optional<PoseEstimator::Face>& face, const Affine& pose);
+     void update_fps(double dt);
+     // Secretly applies filtering while computing the pose in 3d space.
+@@ -185,6 +201,9 @@ private:
+     double fps_ = 0;
+     double inference_time_ = 0;
+     cv::Size resolution_ = {};
++#ifdef HAVE_WINDOWS_ML
++    QString backend_{ QStringLiteral("CPU") };
++#endif
+ 
+     static constexpr double RC = .25;
+     int num_threads_ = 1;
+@@ -214,6 +233,14 @@ public:
+ private:
+     void make_fps_combobox();
+     void make_resolution_combobox();
++#ifdef HAVE_WINDOWS_ML
++    void populate_inference_devices(const QList<winml::DeviceChoice>& devices, bool discovery_complete);
++    void set_npu_status(const QString& text, const QString& tooltip = {});
++    void start_device_discovery();
++    void apply_discovery(const winml::Discovery& discovery, const QString& error);
++    void onPrepareNpu();
++    void finish_prepare_npu(const winml::Discovery& discovery, const QString& error);
++#endif
+ 
+     Ui::Form ui_;
+     Settings settings_;
+@@ -223,6 +250,11 @@ private:
+     QMutex calibrator_mutex_;
+     QTimer tracker_status_poll_timer_;
+     NeuralNetTracker* tracker_ = nullptr;
++#ifdef HAVE_WINDOWS_ML
++    QList<winml::DeviceChoice> discovered_devices_;
++    bool discovery_complete_ = false;
++    bool npu_busy_ = false;
++#endif
+ 
+ private Q_SLOTS:
+     void save() override;
+diff --git a/tracker-neuralnet/model_adapters.cpp b/tracker-neuralnet/model_adapters.cpp
+index d71b993..70ffc95 100644
+--- a/tracker-neuralnet/model_adapters.cpp
++++ b/tracker-neuralnet/model_adapters.cpp
+@@ -171,8 +171,10 @@ cv::Size PoseEstimator::input_image_size() const
+ }
+ 
+ 
+-PoseEstimator::PoseEstimator(Ort::MemoryInfo& allocator_info, Ort::Session&& session)
+-    : model_version_{ session.GetModelMetadata().GetVersion() }, session_{ std::move(session) }, allocator_{ session_, allocator_info }
++PoseEstimator::PoseEstimator(Ort::MemoryInfo& allocator_info, Ort::Session&& session, int64_t model_version_override)
++    : model_version_{ model_version_override >= 0 ? model_version_override : session.GetModelMetadata().GetVersion() }
++    , session_{ std::move(session) }
++    , allocator_{ session_, allocator_info }
+ {
+     using namespace std::literals::string_literals;
+ 
+@@ -269,6 +271,7 @@ PoseEstimator::PoseEstimator(Ort::MemoryInfo& allocator_info, Ort::Session&& ses
+ 
+ std::optional<PoseEstimator::Face> PoseEstimator::run(const cv::Mat& frame, const cv::Rect& box)
+ {
++    had_inference_error_ = false;
+     cv::Mat cropped;
+ 
+     const int patch_size = std::max(box.width, box.height);
+@@ -300,6 +303,7 @@ std::optional<PoseEstimator::Face> PoseEstimator::run(const cv::Mat& frame, cons
+     }
+     catch (const Ort::Exception& e)
+     {
++        had_inference_error_ = true;
+         qDebug() << "Failed to run the model: " << e.what();
+         return {};
+     }
+diff --git a/tracker-neuralnet/model_adapters.h b/tracker-neuralnet/model_adapters.h
+index a2592df..6bcc98d 100644
+--- a/tracker-neuralnet/model_adapters.h
++++ b/tracker-neuralnet/model_adapters.h
+@@ -50,7 +50,7 @@ public:
+         cv::Matx33f center_size_cov_tril; // Lower triangular factor of Cholesky decomposition
+     };
+ 
+-    PoseEstimator(Ort::MemoryInfo& allocator_info, Ort::Session&& session);
++    PoseEstimator(Ort::MemoryInfo& allocator_info, Ort::Session&& session, int64_t model_version_override = -1);
+     /** Inference
+      *
+      * Coordinates are defined wrt. the image space of the input `frame`.
+@@ -61,6 +61,7 @@ public:
+     cv::Mat last_network_input() const;
+     double last_inference_time_millis() const;
+     bool has_uncertainty() const { return has_uncertainty_; }
++    bool had_inference_error() const noexcept { return had_inference_error_; }
+     cv::Size input_image_size() const;
+ private:
+     std::string get_network_input_name(size_t i) const;
+@@ -87,6 +88,7 @@ private:
+     double last_inference_time_ = 0;
+     bool has_uncertainty_ = false;
+     bool pos_scale_uncertainty_is_matrix_ = false;
++    bool had_inference_error_ = false;
+ };
+ 
+ // Finds the intensity where x percent of pixels have less intensity than that.
+diff --git a/tracker-neuralnet/neuralnet-trackercontrols.ui b/tracker-neuralnet/neuralnet-trackercontrols.ui
+index cc27062..bbb30d2 100644
+--- a/tracker-neuralnet/neuralnet-trackercontrols.ui
++++ b/tracker-neuralnet/neuralnet-trackercontrols.ui
+@@ -10,7 +10,7 @@
+     <x>0</x>
+     <y>0</y>
+     <width>651</width>
+-    <height>432</height>
++    <height>462</height>
+    </rect>
+   </property>
+   <property name="windowTitle">
+@@ -286,6 +286,95 @@ Don't roll or change position.</string>
+       <string>Tuning / Debug</string>
+      </property>
+      <layout class="QVBoxLayout" name="verticalLayout">
++      <item>
++       <widget class="Line" name="inference_device_line">
++        <property name="orientation">
++         <enum>Qt::Orientation::Horizontal</enum>
++        </property>
++       </widget>
++      </item>
++      <item>
++       <widget class="QFrame" name="inference_device_frame">
++        <property name="frameShape">
++         <enum>QFrame::Shape::NoFrame</enum>
++        </property>
++        <property name="frameShadow">
++         <enum>QFrame::Shadow::Raised</enum>
++        </property>
++        <layout class="QHBoxLayout" name="inferenceDeviceLayout">
++         <property name="leftMargin">
++          <number>0</number>
++         </property>
++         <property name="topMargin">
++          <number>0</number>
++         </property>
++         <property name="rightMargin">
++          <number>0</number>
++         </property>
++         <property name="bottomMargin">
++          <number>0</number>
++         </property>
++         <item>
++          <widget class="QLabel" name="inferenceDeviceLabel">
++           <property name="sizePolicy">
++            <sizepolicy hsizetype="Maximum" vsizetype="Preferred">
++             <horstretch>0</horstretch>
++             <verstretch>0</verstretch>
++            </sizepolicy>
++           </property>
++           <property name="text">
++            <string>Device</string>
++           </property>
++          </widget>
++         </item>
++         <item>
++          <widget class="QComboBox" name="inferenceDevice">
++           <property name="sizePolicy">
++            <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
++             <horstretch>0</horstretch>
++             <verstretch>0</verstretch>
++            </sizepolicy>
++           </property>
++           <property name="toolTip">
++            <string>Select the inference device for the pose network. Changes take effect on the next tracker start.</string>
++           </property>
++           <property name="sizeAdjustPolicy">
++            <enum>QComboBox::SizeAdjustPolicy::AdjustToMinimumContentsLengthWithIcon</enum>
++           </property>
++           <property name="minimumContentsLength">
++            <number>16</number>
++           </property>
++          </widget>
++         </item>
++         <item>
++          <widget class="QPushButton" name="prepareNpuButton">
++           <property name="enabled">
++            <bool>false</bool>
++           </property>
++           <property name="toolTip">
++            <string>Download and register certified Windows ML NPU execution providers.</string>
++           </property>
++           <property name="text">
++            <string>Prepare NPU</string>
++           </property>
++          </widget>
++         </item>
++         <item>
++          <widget class="QLabel" name="npuStatusLabel">
++           <property name="sizePolicy">
++            <sizepolicy hsizetype="Maximum" vsizetype="Preferred">
++             <horstretch>0</horstretch>
++             <verstretch>0</verstretch>
++            </sizepolicy>
++           </property>
++           <property name="text">
++            <string/>
++           </property>
++          </widget>
++         </item>
++        </layout>
++       </widget>
++      </item>
+       <item>
+        <layout class="QHBoxLayout" name="horizontalLayout_3">
+         <item>
+diff --git a/tracker-neuralnet/winml-compiler/CMakeLists.txt b/tracker-neuralnet/winml-compiler/CMakeLists.txt
+new file mode 100644
+index 0000000..1099582
+--- /dev/null
++++ b/tracker-neuralnet/winml-compiler/CMakeLists.txt
+@@ -0,0 +1,3 @@
++add_executable(opentrack-winml-compile main.cpp)
++target_link_libraries(opentrack-winml-compile PRIVATE Qt6::Core WindowsML::OnnxRuntime)
++install(TARGETS opentrack-winml-compile RUNTIME DESTINATION "${opentrack-bin}")
+diff --git a/tracker-neuralnet/winml-compiler/main.cpp b/tracker-neuralnet/winml-compiler/main.cpp
+new file mode 100644
+index 0000000..90ec579
+--- /dev/null
++++ b/tracker-neuralnet/winml-compiler/main.cpp
+@@ -0,0 +1,53 @@
++#include <QCoreApplication>
++#include <QStringList>
++#include <onnxruntime_cxx_api.h>
++
++#include <cstdio>
++#include <stdexcept>
++#include <unordered_map>
++
++int main(int argc, char** argv)
++{
++    QCoreApplication app(argc, argv);
++    const auto args = app.arguments();
++    if (args.size() != 7)
++        return 2;
++
++    try
++    {
++        const auto provider = args[1].toStdString();
++        const auto vendor = args[3].toUInt();
++        const auto device = args[4].toUInt();
++        Ort::Env env{ORT_LOGGING_LEVEL_ERROR, "tracker-neuralnet-compile"};
++        env.RegisterExecutionProviderLibrary(provider.c_str(), args[2].toStdWString().c_str());
++        for (const auto& ep : env.GetEpDevices())
++        {
++            const auto hardware = ep.Device();
++            if (provider != ep.EpName() || hardware.Type() != OrtHardwareDeviceType_NPU ||
++                hardware.VendorId() != vendor || hardware.DeviceId() != device)
++                continue;
++
++            Ort::SessionOptions opts;
++            opts.SetIntraOpNumThreads(1);
++            opts.SetInterOpNumThreads(1);
++            opts.AppendExecutionProvider_V2(env, {ep}, std::unordered_map<std::string, std::string>{});
++            Ort::ModelCompilationOptions compile{env, opts};
++            compile.SetInputModelPath(args[5].toStdWString().c_str());
++            compile.SetOutputModelPath(args[6].toStdWString().c_str());
++            compile.SetEpContextEmbedMode(true);
++            const auto status = Ort::CompileModel(env, compile);
++            if (!status.IsOK())
++                throw std::runtime_error(status.GetErrorMessage());
++
++            // Distinguish a successful return from third-party code calling exit(0).
++            std::puts("opentrack-winml-compile: complete");
++            return 0;
++        }
++        throw std::runtime_error("Selected NPU was not registered in the compiler process");
++    }
++    catch (const std::exception& e)
++    {
++        std::fprintf(stderr, "opentrack-winml-compile: %s\n", e.what());
++        return 1;
++    }
++}
+diff --git a/tracker-neuralnet/winml_ep_manager.cpp b/tracker-neuralnet/winml_ep_manager.cpp
+new file mode 100644
+index 0000000..cd3b41b
+--- /dev/null
++++ b/tracker-neuralnet/winml_ep_manager.cpp
+@@ -0,0 +1,655 @@
++#include "winml_ep_manager.h"
++
++#ifdef HAVE_WINDOWS_ML
++#include "compat/base-path.hpp"
++
++#include <QCryptographicHash>
++#include <QDateTime>
++#include <QDebug>
++#include <QDir>
++#include <QFile>
++#include <QFileInfo>
++#include <QLockFile>
++#include <QProcess>
++#include <QSaveFile>
++#include <QStandardPaths>
++#include <QStringList>
++#include <QTemporaryDir>
++#include <QTemporaryFile>
++#include <QtEndian>
++
++#include <windows.h>
++#include <winioctl.h>
++#include <cfgmgr32.h>
++#include <setupapi.h>
++#include <WinMLAsync.h>
++#include <WinMLEpCatalog.h>
++
++#include <algorithm>
++#include <array>
++#include <mutex>
++#include <stdexcept>
++#include <string_view>
++#include <unordered_map>
++
++namespace neuralnet_tracker_ns::winml
++{
++namespace
++{
++
++constexpr std::array<std::pair<std::string_view, const char*>, 3> supported{{
++    {"VitisAIExecutionProvider", "AMD"},
++    {"OpenVINOExecutionProvider", "Intel"},
++    {"QNNExecutionProvider", "Qualcomm"},
++}};
++
++constexpr std::string_view vitisai = "VitisAIExecutionProvider";
++
++QString cache_directory();
++
++bool has_usable_short_path(const QString& path)
++{
++    const auto wide = QDir::toNativeSeparators(path).toStdWString();
++    std::wstring buffer(32768, L'\0');
++    const DWORD length = GetShortPathNameW(wide.c_str(), buffer.data(), static_cast<DWORD>(buffer.size()));
++    if (!length || length >= buffer.size())
++        return false;
++    buffer.resize(length);
++    return buffer.find(L' ') == std::wstring::npos;
++}
++
++struct ReparseHandle
++{
++    HANDLE value;
++    explicit ReparseHandle(const std::wstring& path, DWORD access)
++        : value(CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
++                            nullptr)) {}
++    ~ReparseHandle() { if (value != INVALID_HANDLE_VALUE) CloseHandle(value); }
++};
++
++// Mount-point data: tag, data length, reserved, then four 16-bit
++// offsets/lengths for the substitute and display names in the UTF-16LE buffer.
++constexpr size_t reparse_header_size = 16;
++constexpr auto nt_path_prefix = L"\\??\\";
++
++QString read_junction_target(const std::wstring& path)
++{
++    const ReparseHandle handle(path, 0);
++    std::array<uchar, MAXIMUM_REPARSE_DATA_BUFFER_SIZE> data{};
++    DWORD size = 0;
++    if (handle.value == INVALID_HANDLE_VALUE ||
++        !DeviceIoControl(handle.value, FSCTL_GET_REPARSE_POINT, nullptr, 0, data.data(),
++                         static_cast<DWORD>(data.size()), &size, nullptr) ||
++        size < reparse_header_size || qFromLittleEndian<quint32>(data.data()) != IO_REPARSE_TAG_MOUNT_POINT)
++        return {};
++    const size_t end = 8 + qFromLittleEndian<quint16>(data.data() + 4);
++    const size_t offset = qFromLittleEndian<quint16>(data.data() + 8);
++    const size_t length = qFromLittleEndian<quint16>(data.data() + 10);
++    if (end > size || reparse_header_size + offset + length > end || offset % 2 || length % 2)
++        return {};
++    QString name;
++    name.reserve(qsizetype(length / 2));
++    for (size_t i = 0; i < length; i += 2)
++        name.append(QChar(qFromLittleEndian<quint16>(data.data() + reparse_header_size + offset + i)));
++    const auto prefix = QString::fromWCharArray(nt_path_prefix);
++    return name.startsWith(prefix) ? name.mid(prefix.size()) : QString{};
++}
++
++bool set_junction(const std::wstring& path, const QString& target)
++{
++    const auto substitute = QString::fromWCharArray(nt_path_prefix) + target;
++    const auto substitute_bytes = substitute.size() * 2;
++    const auto target_bytes = target.size() * 2;
++    const auto print_offset = substitute_bytes + 2;
++    const auto paths_size = print_offset + target_bytes + 2;
++    if (paths_size > qsizetype(MAXIMUM_REPARSE_DATA_BUFFER_SIZE - reparse_header_size))
++        return false;
++
++    QByteArray data(qsizetype(reparse_header_size) + paths_size, '\0');
++    qToLittleEndian<quint32>(IO_REPARSE_TAG_MOUNT_POINT, data.data());
++    qToLittleEndian<quint16>(quint16(8 + paths_size), data.data() + 4);
++    qToLittleEndian<quint16>(quint16(substitute_bytes), data.data() + 10);
++    qToLittleEndian<quint16>(quint16(print_offset), data.data() + 12);
++    qToLittleEndian<quint16>(quint16(target_bytes), data.data() + 14);
++    const auto put_name = [&](const QString& name, qsizetype start)
++    {
++        for (qsizetype i = 0; i < name.size(); ++i)
++            qToLittleEndian<quint16>(name.at(i).unicode(), data.data() + start + i * 2);
++    };
++    put_name(substitute, reparse_header_size);
++    put_name(target, reparse_header_size + print_offset);
++
++    const ReparseHandle handle(path, GENERIC_WRITE);
++    DWORD returned = 0;
++    return handle.value != INVALID_HANDLE_VALUE &&
++           DeviceIoControl(handle.value, FSCTL_SET_REPARSE_POINT, data.data(), static_cast<DWORD>(data.size()),
++                           nullptr, 0, &returned, nullptr);
++}
++
++bool sync_junction(const std::wstring& path, const QString& target)
++{
++    const DWORD attributes = GetFileAttributesW(path.c_str());
++    if (attributes != INVALID_FILE_ATTRIBUTES)
++    {
++        if (!(attributes & FILE_ATTRIBUTE_DIRECTORY))
++            return false;
++        if (attributes & FILE_ATTRIBUTE_REPARSE_POINT)
++        {
++            const auto current = read_junction_target(path);
++            if (current.isEmpty()) // Do not touch another kind of reparse point.
++                return false;
++            if (current.compare(target, Qt::CaseInsensitive) == 0)
++                return true;
++        }
++        // This only unlinks a junction, and fails on a non-empty regular directory.
++        if (!RemoveDirectoryW(path.c_str()))
++            return false;
++    }
++    else if (GetLastError() != ERROR_FILE_NOT_FOUND)
++        return false;
++
++    if (!CreateDirectoryW(path.c_str(), nullptr))
++        return false;
++    if (set_junction(path, target))
++        return true;
++    RemoveDirectoryW(path.c_str());
++    return false;
++}
++
++QString bridge_vitisai_library_path(const QString& library)
++{
++    if (has_usable_short_path(library))
++        return library;
++    const QFileInfo dll(library);
++    const auto target = QDir::toNativeSeparators(dll.absolutePath());
++    for (const auto& root : {cache_directory(), QDir::tempPath()})
++    {
++        if (root.isEmpty() || !has_usable_short_path(root))
++            continue;
++        const auto link = QDir(root).filePath(QStringLiteral("vitisai-ep-link"));
++        QLockFile lock(link + QStringLiteral(".lock"));
++        if (lock.tryLock(5000) && sync_junction(QDir::toNativeSeparators(link).toStdWString(), target))
++        {
++            const auto bridged = QDir::toNativeSeparators(QDir(link).filePath(dll.fileName()));
++            if (has_usable_short_path(bridged))
++                return bridged;
++        }
++        qDebug() << "tracker/nn: VitisAI junction unavailable at" << root;
++    }
++    qDebug() << "tracker/nn: using the original VitisAI library path";
++    return library;
++}
++
++const char* vendor_name(std::string_view ep)
++{
++    for (const auto& [name, vendor] : supported)
++        if (name == ep)
++            return vendor;
++    return nullptr;
++}
++
++struct Apartment
++{
++    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
++    ~Apartment() { if (SUCCEEDED(hr)) CoUninitialize(); }
++};
++
++struct Provider
++{
++    WinMLEpHandle handle;
++    std::string name;
++    QByteArray version;
++    WinMLEpReadyState state;
++    QString library;
++    bool bridged = false;
++};
++
++struct Catalog
++{
++    Apartment apartment;
++    WinMLEpCatalogHandle handle = nullptr;
++    HRESULT status = FAILED(apartment.hr) && apartment.hr != RPC_E_CHANGED_MODE
++                     ? apartment.hr : WinMLEpCatalogCreate(&handle);
++
++    ~Catalog() { if (handle) WinMLEpCatalogRelease(handle); }
++
++    std::vector<Provider> providers()
++    {
++        std::vector<Provider> result;
++        if (SUCCEEDED(status))
++            status = WinMLEpCatalogEnumProviders(handle, collect, &result);
++        return result;
++    }
++
++    static BOOL CALLBACK collect(WinMLEpHandle ep, const WinMLEpInfo* info, void* context) noexcept
++    {
++        if (!info || !info->name || !vendor_name(info->name) ||
++            info->certification != WinMLEpCertification_Certified)
++            return TRUE;
++        try
++        {
++            static_cast<std::vector<Provider>*>(context)->push_back(
++                {ep, info->name, QByteArray(info->version), info->readyState, {}});
++            return TRUE;
++        }
++        catch (...)
++        {
++            return FALSE;
++        }
++    }
++};
++
++bool needs_preparation(const Provider& provider)
++{
++    return provider.state == WinMLEpReadyState_NotPresent || provider.state == WinMLEpReadyState_NotReady;
++}
++
++std::string ep_string(WinMLEpHandle ep, auto get_size, auto get_string)
++{
++    size_t size = 0;
++    if (FAILED(get_size(ep, &size)) || !size)
++        return {};
++    std::string path(size, '\0');
++    if (FAILED(get_string(ep, size, path.data(), nullptr)))
++        return {};
++    path.resize(std::char_traits<char>::length(path.c_str()));
++    return path;
++}
++
++struct Choice
++{
++    Ort::ConstEpDevice ep;
++    QString selection;
++    QString label;
++    QByteArray version;
++    QString library;
++    bool bridged;
++};
++
++std::vector<Choice> register_ready_providers(Ort::Env& env, std::vector<Provider>& providers)
++{
++    // ORT can share an environment between handles. Inspect the live environment instead of
++    // keeping names past its lifetime. Serialize discovery and tracker registration.
++    static std::mutex mutex;
++    std::lock_guard lock(mutex);
++    auto devices = env.GetEpDevices();
++    for (auto& provider : providers)
++    {
++        if (provider.state == WinMLEpReadyState_NotPresent)
++            continue;
++        auto path = ep_string(provider.handle, WinMLEpGetLibraryPathSize, WinMLEpGetLibraryPath);
++        if (path.empty() && provider.state == WinMLEpReadyState_NotReady)
++        {
++            // An installed EP can initially be NotReady in a fresh process. Resolve it
++            // as Microsoft documents for installed EP registration. Never ensure a
++            // NotPresent EP here; that requires the user's Prepare NPU action.
++            if (FAILED(WinMLEpEnsureReady(provider.handle)))
++                continue;
++            path = ep_string(provider.handle, WinMLEpGetLibraryPathSize, WinMLEpGetLibraryPath);
++        }
++        if (path.empty())
++            continue;
++        const auto library = QString::fromUtf8(path.data(), qsizetype(path.size()));
++        provider.library = provider.name == vitisai ? bridge_vitisai_library_path(library) : library;
++        provider.bridged = provider.library != library;
++        provider.state = WinMLEpReadyState_Ready;
++        if (provider.version.isEmpty())
++            provider.version = QByteArray::fromStdString(ep_string(provider.handle, WinMLEpGetVersionSize, WinMLEpGetVersion));
++        if (std::ranges::any_of(devices, [&](auto ep) { return provider.name == ep.EpName(); }))
++            continue;
++        try
++        {
++            const auto wide_path = provider.library.toStdWString();
++            env.RegisterExecutionProviderLibrary(provider.name.c_str(), wide_path.c_str());
++            devices = env.GetEpDevices();
++        }
++        catch (const Ort::Exception& e)
++        {
++            qDebug() << "tracker/nn: Windows ML registration:" << e.what();
++        }
++    }
++
++    std::vector<Choice> result;
++    for (const auto& ep : devices)
++    {
++        const auto hardware = ep.Device();
++        if (hardware.Type() != OrtHardwareDeviceType_NPU)
++            continue;
++        const auto provider = std::ranges::find_if(providers, [&](const auto& entry)
++        {
++            return entry.state == WinMLEpReadyState_Ready && entry.name == ep.EpName();
++        });
++        if (provider == providers.end())
++            continue;
++
++        const auto name = QString::fromUtf8(ep.EpName());
++        const auto id = QStringLiteral("%1:%2:%3").arg(name).arg(hardware.VendorId()).arg(hardware.DeviceId());
++        const auto label = QStringLiteral("[NPU] %1 (%2)").arg(name, QString::fromLatin1(vendor_name(ep.EpName())));
++        result.push_back({ep, id, label, provider->version, provider->library, provider->bridged});
++    }
++    return result;
++}
++
++QByteArray driver_fingerprint(Ort::ConstHardwareDevice hardware)
++{
++    // GUID_DEVCLASS_COMPUTEACCELERATOR and DEVPKEY_Device_DriverVersion.
++    // Use local constants for MSYS2 SDKs that predate ComputeAccelerator.
++    static const GUID accelerator_class =
++        {0xf01a9d53, 0x3ff6, 0x48d2, {0x9f, 0x97, 0xc8, 0xa7, 0x00, 0x4b, 0xe1, 0x0c}};
++    static const DEVPROPKEY driver_version =
++        {{0xa8b865dd, 0x2e3d, 0x4094, {0xad, 0x97, 0xe5, 0x93, 0xa7, 0x0c, 0x75, 0xd6}}, 3};
++    const auto handle = SetupDiGetClassDevsW(&accelerator_class, nullptr, nullptr, DIGCF_PRESENT);
++    if (handle == INVALID_HANDLE_VALUE)
++        return {};
++    struct DeviceList
++    {
++        HDEVINFO handle;
++        ~DeviceList() { SetupDiDestroyDeviceInfoList(handle); }
++    } list{handle};
++
++    const QString vendor = QStringLiteral("VEN_%1&DEV_%2")
++                         .arg(hardware.VendorId(), 4, 16, QLatin1Char('0'))
++                         .arg(hardware.DeviceId(), 4, 16, QLatin1Char('0'));
++    QList<QByteArray> all;
++    QList<QByteArray> matched;
++    for (DWORD i = 0;; ++i)
++    {
++        SP_DEVINFO_DATA device{};
++        device.cbSize = sizeof(device);
++        if (!SetupDiEnumDeviceInfo(handle, i, &device))
++            break;
++        wchar_t instance[MAX_DEVICE_ID_LEN]{};
++        wchar_t version[128]{};
++        DEVPROPTYPE type = 0;
++        if (!SetupDiGetDeviceInstanceIdW(handle, &device, instance, std::size(instance), nullptr) ||
++            !SetupDiGetDevicePropertyW(handle, &device, &driver_version, &type,
++                                       reinterpret_cast<BYTE*>(version), sizeof(version), nullptr, 0) ||
++            type != DEVPROP_TYPE_STRING)
++            continue;
++        const auto id = QString::fromWCharArray(instance);
++        auto value = id.toUtf8() + '=' + QString::fromWCharArray(version).toUtf8();
++        all.append(value);
++        if (id.contains(vendor, Qt::CaseInsensitive))
++            matched.append(std::move(value));
++    }
++    // Non-PCI NPUs may not expose a VEN/DEV pair. Invalidate conservatively on
++    // changes to any active compute accelerator rather than caching with no driver version.
++    auto& values = matched.isEmpty() ? all : matched;
++    std::sort(values.begin(), values.end());
++    return values.join('\n');
++}
++
++QString cache_directory()
++{
++    const std::array<QString, 3> paths{{
++        qEnvironmentVariable("OPENTRACK_NPU_CACHE_DIR"),
++        QDir(OPENTRACK_BASE_PATH).filePath(QStringLiteral("npu-cache")),
++        QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/neuralnet-npu-cache"),
++    }};
++    for (const auto& path : paths)
++    {
++        if (path.isEmpty() || !QDir().mkpath(path))
++            continue;
++        QTemporaryFile write_test(QDir(path).filePath(QStringLiteral(".write-XXXXXX")));
++        if (write_test.open())
++            return QDir(path).absolutePath();
++    }
++    return {};
++}
++
++QString cache_file(const QString& model, const Choice& choice)
++{
++    const auto driver = driver_fingerprint(choice.ep.Device());
++    if (driver.isEmpty() || choice.version.isEmpty())
++        return {}; // Do not reuse artifacts whose compatibility we cannot identify.
++    QFile file(model);
++    QCryptographicHash hash(QCryptographicHash::Sha256);
++    if (!file.open(QIODevice::ReadOnly) || !hash.addData(&file))
++        return {};
++    for (const auto& input : {choice.selection.toUtf8(), choice.version, driver, QByteArray(Ort::GetVersionString().c_str()),
++                             QByteArray(choice.bridged ? "bridged" : "unbridged")})
++    {
++        hash.addData(QByteArray(1, '\0'));
++        hash.addData(input);
++    }
++    const auto directory = cache_directory();
++    if (directory.isEmpty())
++        return {};
++    return QDir(directory).filePath(QString::fromLatin1(hash.result().toHex()) + QStringLiteral(".compiled.onnx"));
++}
++
++auto configure_pose_session_options(Ort::Env& env, const Ort::SessionOptions& cpu_opts, Ort::ConstEpDevice ep)
++{
++    auto options = cpu_opts.Clone();
++    options.AppendExecutionProvider_V2(env, {ep}, std::unordered_map<std::string, std::string>{});
++    options.AddConfigEntry("session.record_ep_graph_assignment_info", "1");
++    return options;
++}
++
++Ort::Session open_accelerated_model(Ort::Env& env, const Ort::SessionOptions& opts,
++                                    const QString& path, std::string_view ep)
++{
++    Ort::Session session{env, path.toStdWString().c_str(), opts};
++    if (!std::ranges::any_of(session.GetEpGraphAssignmentInfo(), [&](auto graph)
++        { return graph.GetEpName() == ep && !graph.GetNodes().empty(); }))
++        throw std::runtime_error("Windows ML did not assign the pose model to the NPU");
++    return session;
++}
++
++void compile_model(const QString& source, const QString& output, const Choice& choice, const QString& workdir)
++{
++    const auto hardware = choice.ep.Device();
++    const auto log_path = QDir(workdir).filePath(QStringLiteral("compiler.log"));
++    QProcess process;
++    process.setWorkingDirectory(workdir);
++    process.setStandardOutputFile(log_path);
++    process.setProcessChannelMode(QProcess::MergedChannels);
++    const auto executable = QDir(OPENTRACK_BASE_PATH).filePath(QStringLiteral("opentrack-winml-compile.exe"));
++    process.start(executable, {QString::fromUtf8(choice.ep.EpName()), choice.library,
++                              QString::number(hardware.VendorId()), QString::number(hardware.DeviceId()),
++                              QFileInfo(source).absoluteFilePath(), output});
++    if (!process.waitForStarted())
++        throw std::runtime_error(process.errorString().toStdString());
++    // Even the small stock model took over three minutes on a cold Peano run.
++    const bool finished = process.waitForFinished(600'000);
++    if (!finished)
++    {
++        process.kill();
++        process.waitForFinished();
++    }
++
++    QFile log(log_path);
++    QByteArray tail;
++    if (log.open(QIODevice::ReadOnly))
++    {
++        log.seek(std::max<qint64>(0, log.size() - 4096));
++        tail = log.readAll();
++    }
++    if (!finished || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0 ||
++        !tail.contains("opentrack-winml-compile: complete") || !QFile::exists(output))
++    {
++        qDebug().noquote() << tail;
++        throw std::runtime_error(finished ? "The Windows ML model compiler failed"
++                                          : "The Windows ML model compiler did not finish");
++    }
++}
++
++bool is_compile_cooling_down(const QString& marker)
++{
++    const auto modified = QFileInfo(marker).lastModified();
++    return modified.isValid() && modified.secsTo(QDateTime::currentDateTimeUtc()) < 24 * 60 * 60 &&
++           qgetenv("OPENTRACK_NPU_RETRY_COMPILE") != "1";
++}
++
++void record_compile_failure(const QString& marker)
++{
++    QSaveFile file(marker);
++    constexpr auto message = "VitisAI AOT compilation failed\n";
++    if (!file.open(QIODevice::WriteOnly) || file.write(message) < 0 || !file.commit())
++        qWarning() << "tracker/nn: could not persist NPU compile cooldown:" << file.errorString();
++}
++
++Ort::Session get_or_compile_model(Ort::Env& env, const Ort::SessionOptions& opts,
++                                  const QString& source, const Choice& choice)
++{
++    const auto file = cache_file(source, choice);
++    const std::string ep = choice.ep.EpName();
++    if (!file.isEmpty())
++    {
++        const auto marker = file + QStringLiteral(".failed");
++        QLockFile lock(file + QStringLiteral(".lock"));
++        lock.setStaleLockTime(0);
++        if (lock.tryLock())
++        {
++            try
++            {
++                if (QFile::exists(file))
++                {
++                    try
++                    {
++                        return open_accelerated_model(env, opts, file, ep);
++                    }
++                    catch (const std::exception& e)
++                    {
++                        qDebug() << "tracker/nn: replacing stale NPU cache:" << e.what();
++                        if (!QFile::remove(file))
++                            throw;
++                    }
++                }
++
++                if (ep == vitisai && is_compile_cooling_down(marker))
++                    throw std::runtime_error("VitisAI AOT compilation is in its 24-hour failure cooldown");
++
++                QTemporaryDir temporary(QFileInfo(file).absolutePath() + QStringLiteral("/compile-XXXXXX"));
++                if (temporary.isValid())
++                {
++                    const auto path = temporary.filePath(QStringLiteral("pose.tmp.onnx"));
++                    bool published = false;
++                    try
++                    {
++                        compile_model(source, path, choice, temporary.path());
++                        // Same-volume publication; readers never see a partial model.
++                        published = QFile::rename(path, file);
++                        if (!published)
++                            qDebug() << "tracker/nn: could not publish NPU cache" << file;
++                        auto session = open_accelerated_model(env, opts, published ? file : path, ep);
++                        if (ep == vitisai)
++                            QFile::remove(marker);
++                        return session;
++                    }
++                    catch (...)
++                    {
++                        if (published)
++                            QFile::remove(file);
++                        if (ep == vitisai)
++                            record_compile_failure(marker);
++                        throw;
++                    }
++                }
++            }
++            catch (const std::exception& e)
++            {
++                qDebug() << "tracker/nn: NPU model cache:" << e.what();
++            }
++        }
++    }
++    // VAIP may terminate the process from its graph compiler, rather than returning
++    // an ORT error. Do not invoke its just-in-time path in the camera process.
++    if (ep == vitisai)
++        throw std::runtime_error("VitisAI pose model requires a readable AOT artifact");
++    return open_accelerated_model(env, opts, source, ep);
++}
++
++} // namespace
++
++Discovery discover_devices()
++{
++    Catalog catalog;
++    auto providers = catalog.providers();
++    Discovery result;
++    Ort::Env env{ORT_LOGGING_LEVEL_ERROR, "tracker-neuralnet"};
++    for (const auto& choice : register_ready_providers(env, providers))
++        result.devices.append({choice.selection, choice.label});
++    result.needs_preparation = std::ranges::any_of(providers, needs_preparation);
++    return result;
++}
++
++QString prepare_npu_providers()
++{
++    Catalog catalog;
++    const auto providers = catalog.providers();
++    if (FAILED(catalog.status))
++        return QStringLiteral("Windows ML catalog error: 0x%1").arg(quint32(catalog.status), 8, 16, QLatin1Char('0'));
++    QStringList errors;
++    for (const auto& provider : providers)
++    {
++        if (!needs_preparation(provider))
++            continue;
++        WinMLAsyncBlock operation{};
++        operation.callback = [](WinMLAsyncBlock*) {};
++        operation.progress = [](WinMLAsyncBlock*, double progress)
++        {
++            qDebug() << "tracker/nn: preparing NPU:" << qRound(progress) << '%';
++        };
++        HRESULT hr = WinMLEpEnsureReadyAsync(provider.handle, &operation);
++        if (SUCCEEDED(hr))
++            hr = WinMLAsyncGetStatus(&operation, TRUE);
++        WinMLAsyncClose(&operation);
++        if (FAILED(hr))
++            errors.append(QStringLiteral("%1: 0x%2").arg(QString::fromStdString(provider.name))
++                          .arg(quint32(hr), 8, 16, QLatin1Char('0')));
++    }
++    return errors.join(QStringLiteral("; "));
++}
++
++std::optional<PoseSession> create_pose_session(Ort::Env& env, const Ort::SessionOptions& cpu_opts,
++                                              const QString& source_model, const QString& selection)
++{
++    if (selection == QStringLiteral("cpu"))
++        return std::nullopt;
++    Catalog catalog;
++    auto providers = catalog.providers();
++    auto choices = register_ready_providers(env, providers);
++    if (std::ranges::any_of(choices, [](const Choice& choice) { return choice.version.isEmpty(); }))
++    {
++        // A fresh catalog can expose the library after EnsureReady but still
++        // report an empty version on its original provider handle.
++        Catalog refreshed;
++        auto ready = refreshed.providers();
++        auto updated = register_ready_providers(env, ready);
++        for (auto& choice : choices)
++            if (choice.version.isEmpty())
++                if (const auto match = std::ranges::find_if(updated, [&](const Choice& entry)
++                    { return entry.selection == choice.selection && entry.library == choice.library; });
++                    match != updated.end())
++                    choice.version = match->version;
++    }
++    const bool automatic = selection.isEmpty() || selection == QStringLiteral("auto_npu");
++    for (const auto& choice : choices)
++    {
++        if (!automatic && selection != choice.selection)
++            continue;
++        try
++        {
++            // Read the original model's metadata even if the compiled model reports a
++            // version. The original controls the tracker rotation convention.
++            auto metadata_opts = cpu_opts.Clone();
++            metadata_opts.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
++            const auto version = Ort::Session{env, source_model.toStdWString().c_str(), metadata_opts}
++                                     .GetModelMetadata().GetVersion();
++            auto opts = configure_pose_session_options(env, cpu_opts, choice.ep);
++            auto session = get_or_compile_model(env, opts, source_model, choice);
++            return PoseSession{std::move(session), std::max<int64_t>(version, 0),
++                               QStringLiteral("NPU (%1)").arg(QString::fromUtf8(choice.ep.EpName()))};
++        }
++        catch (const std::exception& e)
++        {
++            qDebug() << "tracker/nn: NPU pose model unavailable:" << e.what();
++        }
++    }
++    return std::nullopt;
++}
++
++} // namespace neuralnet_tracker_ns::winml
++#endif
+diff --git a/tracker-neuralnet/winml_ep_manager.h b/tracker-neuralnet/winml_ep_manager.h
+new file mode 100644
+index 0000000..1fb6238
+--- /dev/null
++++ b/tracker-neuralnet/winml_ep_manager.h
+@@ -0,0 +1,41 @@
++#pragma once
++
++#include "tracker-neuralnet-config.h"
++
++#ifdef HAVE_WINDOWS_ML
++#include <QList>
++#include <QString>
++#include <onnxruntime_cxx_api.h>
++#include <optional>
++
++namespace neuralnet_tracker_ns::winml
++{
++
++struct DeviceChoice
++{
++    QString value;
++    QString label;
++};
++
++struct Discovery
++{
++    QList<DeviceChoice> devices;
++    bool needs_preparation = false;
++};
++
++// Run these on a worker. Discovery never requests a download.
++Discovery discover_devices();
++QString prepare_npu_providers();
++
++struct PoseSession
++{
++    Ort::Session session;
++    int64_t model_version;
++    QString backend;
++};
++
++std::optional<PoseSession> create_pose_session(Ort::Env& env, const Ort::SessionOptions& cpu_opts,
++                                              const QString& source_model, const QString& selection);
++
++} // namespace neuralnet_tracker_ns::winml
++#endif
