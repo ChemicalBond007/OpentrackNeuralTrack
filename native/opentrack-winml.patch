@@ -385,7 +385,7 @@ index 64fa43e..34a8f26 100644
  }
  
 diff --git a/tracker-neuralnet/ftnoir_tracker_neuralnet.cpp b/tracker-neuralnet/ftnoir_tracker_neuralnet.cpp
-index d81b51c..ad2cc2e 100644
+index d81b51c..cdd7184 100644
 --- a/tracker-neuralnet/ftnoir_tracker_neuralnet.cpp
 +++ b/tracker-neuralnet/ftnoir_tracker_neuralnet.cpp
 @@ -28,12 +28,16 @@
@@ -461,10 +461,37 @@ index d81b51c..ad2cc2e 100644
      {
          cv::Mat netinput = poseestimator_->last_network_input();
          preview_.overlay_netinput(netinput);
-@@ -567,6 +586,19 @@ module_status NeuralNetTracker::start_tracker(QFrame* videoframe)
+@@ -540,17 +559,19 @@ NeuralNetTracker::~NeuralNetTracker()
+     requestInterruption();
+     wait();
+     // fast start/stop causes breakage
+-    portable::sleep(1000);
++    if (camera_)
++        portable::sleep(1000);
+ }
+ 
+-module_status NeuralNetTracker::start_tracker(QFrame* videoframe)
++bool NeuralNetTracker::prepare_models(void (*compiling)(void*), void* context)
+ {
+-    // Set internal thread count as reference for initialization. It is used in 
+-    // several places and settings_.num_threads could theoretically change due
+-    // to concurrent accesses from other threads.
+     num_threads_ = settings_.num_threads;
++    return load_and_initialize_model(compiling, context);
++}
+ 
+-    if (!load_and_initialize_model())
++module_status NeuralNetTracker::start_tracker(QFrame* videoframe)
++{
++    if ((!localizer_ || !poseestimator_) && !prepare_models())
+         return error("Couldn't initialize the model.");
+ 
+     if (!open_camera())
+@@ -567,7 +588,21 @@ module_status NeuralNetTracker::start_tracker(QFrame* videoframe)
      return status_ok();
  }
  
+-bool NeuralNetTracker::load_and_initialize_model()
 +Ort::SessionOptions NeuralNetTracker::make_cpu_session_options() const
 +{
 +    auto opts = Ort::SessionOptions{};
@@ -478,10 +505,12 @@ index d81b51c..ad2cc2e 100644
 +    return opts;
 +}
 +
- bool NeuralNetTracker::load_and_initialize_model()
++bool NeuralNetTracker::load_and_initialize_model([[maybe_unused]] void (*compiling)(void*),
++                                                 [[maybe_unused]] void* context)
  {
      const QString localizer_model_path_enc = OPENTRACK_BASE_PATH + "/" OPENTRACK_LIBRARY_PATH "/models/head-localizer.onnx";
-@@ -578,20 +610,47 @@ bool NeuralNetTracker::load_and_initialize_model()
+     const QString poseestimator_model_path_enc = get_posenet_filename();
+@@ -578,20 +613,50 @@ bool NeuralNetTracker::load_and_initialize_model()
      {
          env_ = Ort::Env{ OrtLoggingLevel::ORT_LOGGING_LEVEL_ERROR, "tracker-neuralnet" };
  
@@ -508,7 +537,8 @@ index d81b51c..ad2cc2e 100644
 +            std::optional<winml::PoseSession> npu_pose;
 +            {
 +                std::lock_guard lock(g_winml_worker_mutex);
-+                npu_pose = winml::create_pose_session(env_, opts, poseestimator_model_path_enc, selection);
++                npu_pose = winml::create_pose_session(env_, opts, poseestimator_model_path_enc, selection,
++                                                      compiling, context);
 +            }
 +            if (npu_pose)
 +            {
@@ -524,6 +554,8 @@ index d81b51c..ad2cc2e 100644
 +        }
 +        if (!loaded_npu)
 +        {
++            if (QThread::currentThread()->isInterruptionRequested())
++                return false;
 +            poseestimator_.emplace(allocator_info_, Ort::Session{ env_, convert(poseestimator_model_path_enc).c_str(), opts });
 +            backend = QStringLiteral("CPU");
 +        }
@@ -537,10 +569,19 @@ index d81b51c..ad2cc2e 100644
      }
      catch (const Ort::Exception& e)
      {
-@@ -607,6 +666,32 @@ bool NeuralNetTracker::load_and_initialize_model()
+@@ -607,6 +672,41 @@ bool NeuralNetTracker::load_and_initialize_model()
      return true;
  }
  
++#ifdef _WIN32
++// Optional entry point for the standalone sender. The standard tracker ABI is unchanged.
++extern "C" OTR_PLUGIN_EXPORT bool PrepareNeuralNetModels(ITracker* tracker, void (*compiling)(void*),
++                                                          void* context)
++{
++    return static_cast<NeuralNetTracker*>(tracker)->prepare_models(compiling, context);
++}
++#endif
++
 +#ifdef HAVE_WINDOWS_ML
 +bool NeuralNetTracker::fallback_poseestimator_to_cpu()
 +{
@@ -570,7 +611,7 @@ index d81b51c..ad2cc2e 100644
  bool NeuralNetTracker::open_camera()
  {
      int rint = std::clamp(*settings_.resolution, 0, (int)std::size(resolution_choices) - 1);
-@@ -778,11 +863,19 @@ Affine NeuralNetTracker::pose()
+@@ -778,11 +878,19 @@ Affine NeuralNetTracker::pose()
      return last_pose_affine_;
  }
  
@@ -590,7 +631,7 @@ index d81b51c..ad2cc2e 100644
  
  QString NeuralNetTracker::get_posenet_filename() const
  {
-@@ -812,6 +905,149 @@ void NeuralNetDialog::make_resolution_combobox()
+@@ -812,6 +920,149 @@ void NeuralNetDialog::make_resolution_combobox()
      }
  }
  
@@ -740,7 +781,7 @@ index d81b51c..ad2cc2e 100644
  NeuralNetDialog::NeuralNetDialog() : trans_calib_(1, 2)
  {
      ui_.setupUi(this);
-@@ -837,6 +1073,27 @@ NeuralNetDialog::NeuralNetDialog() : trans_calib_(1, 2)
+@@ -837,6 +1088,27 @@ NeuralNetDialog::NeuralNetDialog() : trans_calib_(1, 2)
      tie_setting(settings_.posenet_file, ui_.posenetFileDisplay);
      tie_setting(settings_.internal_filter_enabled, ui_.internal_filter_enabled);
  
@@ -768,7 +809,7 @@ index d81b51c..ad2cc2e 100644
      connect(ui_.buttonBox, SIGNAL(accepted()), this, SLOT(doOK()));
      connect(ui_.buttonBox, SIGNAL(rejected()), this, SLOT(doCancel()));
      connect(ui_.camera_settings, SIGNAL(clicked()), this, SLOT(camera_settings()));
-@@ -862,6 +1119,9 @@ void NeuralNetDialog::save()
+@@ -862,6 +1134,9 @@ void NeuralNetDialog::save()
  void NeuralNetDialog::reload()
  {
      settings_.b->reload();
@@ -778,7 +819,7 @@ index d81b51c..ad2cc2e 100644
  }
  
  void NeuralNetDialog::doOK()
-@@ -923,8 +1183,18 @@ void NeuralNetDialog::status_poll()
+@@ -923,8 +1198,18 @@ void NeuralNetDialog::status_poll()
      }
      else
      {
@@ -798,7 +839,7 @@ index d81b51c..ad2cc2e 100644
      ui_.resolution_display->setText(status);
  }
 diff --git a/tracker-neuralnet/ftnoir_tracker_neuralnet.h b/tracker-neuralnet/ftnoir_tracker_neuralnet.h
-index 62f5353..3b4f4d6 100644
+index 62f5353..f2707df 100644
 --- a/tracker-neuralnet/ftnoir_tracker_neuralnet.h
 +++ b/tracker-neuralnet/ftnoir_tracker_neuralnet.h
 @@ -7,10 +7,15 @@
@@ -827,7 +868,11 @@ index 62f5353..3b4f4d6 100644
      Settings();
  };
  
-@@ -144,7 +152,12 @@ public:
+@@ -141,10 +149,16 @@ public:
+     NeuralNetTracker();
+     ~NeuralNetTracker() override;
+     module_status start_tracker(QFrame* frame) override;
++    bool prepare_models(void (*compiling)(void*) = nullptr, void* context = nullptr);
      void data(double* data) override;
      void run() override;
      Affine pose();
@@ -840,20 +885,21 @@ index 62f5353..3b4f4d6 100644
  
      QMutex camera_mtx_;
      std::unique_ptr<video::impl::camera> camera_;
-@@ -153,8 +166,11 @@ private:
+@@ -153,8 +167,11 @@ private:
      bool detect();
      bool open_camera();
      void copy_frame(const video::frame& frame, cv::Mat& dest) const;
 -    static void maybe_load_onnxruntime_dynamically();
+-    bool load_and_initialize_model();
 +    Ort::SessionOptions make_cpu_session_options() const;
-     bool load_and_initialize_model();
++    bool load_and_initialize_model(void (*compiling)(void*), void* context);
 +#ifdef HAVE_WINDOWS_ML
 +    bool fallback_poseestimator_to_cpu();
 +#endif
      void draw_gizmos(const std::optional<PoseEstimator::Face>& face, const Affine& pose);
      void update_fps(double dt);
      // Secretly applies filtering while computing the pose in 3d space.
-@@ -185,6 +201,9 @@ private:
+@@ -185,6 +202,9 @@ private:
      double fps_ = 0;
      double inference_time_ = 0;
      cv::Size resolution_ = {};
@@ -863,7 +909,7 @@ index 62f5353..3b4f4d6 100644
  
      static constexpr double RC = .25;
      int num_threads_ = 1;
-@@ -214,6 +233,14 @@ public:
+@@ -214,6 +234,14 @@ public:
  private:
      void make_fps_combobox();
      void make_resolution_combobox();
@@ -878,7 +924,7 @@ index 62f5353..3b4f4d6 100644
  
      Ui::Form ui_;
      Settings settings_;
-@@ -223,6 +250,11 @@ private:
+@@ -223,6 +251,11 @@ private:
      QMutex calibrator_mutex_;
      QTimer tracker_status_poll_timer_;
      NeuralNetTracker* tracker_ = nullptr;
@@ -1061,6 +1107,19 @@ index cc27062..bbb30d2 100644
        <item>
         <layout class="QHBoxLayout" name="horizontalLayout_3">
          <item>
+diff --git a/tracker-neuralnet/preview.cpp b/tracker-neuralnet/preview.cpp
+index 1620d05..b7e7680 100644
+--- a/tracker-neuralnet/preview.cpp
++++ b/tracker-neuralnet/preview.cpp
+@@ -31,7 +31,7 @@ void Preview::copy_video_frame(const cv::Mat& frame)
+ 
+     cv::resize(frame(roi), preview_image_, preview_size_, 0, 0, cv::INTER_NEAREST);
+ 
+-    offset_ = { (float)-roi.x, (float)-roi.y };
++    offset_ = { float(roi.x), float(roi.y) };
+     scale_ = float(preview_image_.cols) / float(roi.width);
+ }
+ 
 diff --git a/tracker-neuralnet/winml-compiler/CMakeLists.txt b/tracker-neuralnet/winml-compiler/CMakeLists.txt
 new file mode 100644
 index 0000000..1099582
@@ -1131,10 +1190,10 @@ index 0000000..90ec579
 +}
 diff --git a/tracker-neuralnet/winml_ep_manager.cpp b/tracker-neuralnet/winml_ep_manager.cpp
 new file mode 100644
-index 0000000..cd3b41b
+index 0000000..0ab32ff
 --- /dev/null
 +++ b/tracker-neuralnet/winml_ep_manager.cpp
-@@ -0,0 +1,655 @@
+@@ -0,0 +1,679 @@
 +#include "winml_ep_manager.h"
 +
 +#ifdef HAVE_WINDOWS_ML
@@ -1144,6 +1203,7 @@ index 0000000..cd3b41b
 +#include <QDateTime>
 +#include <QDebug>
 +#include <QDir>
++#include <QElapsedTimer>
 +#include <QFile>
 +#include <QFileInfo>
 +#include <QLockFile>
@@ -1153,6 +1213,7 @@ index 0000000..cd3b41b
 +#include <QStringList>
 +#include <QTemporaryDir>
 +#include <QTemporaryFile>
++#include <QThread>
 +#include <QtEndian>
 +
 +#include <windows.h>
@@ -1576,6 +1637,8 @@ index 0000000..cd3b41b
 +
 +void compile_model(const QString& source, const QString& output, const Choice& choice, const QString& workdir)
 +{
++    if (QThread::currentThread()->isInterruptionRequested())
++        throw std::runtime_error("NPU compilation cancelled");
 +    const auto hardware = choice.ep.Device();
 +    const auto log_path = QDir(workdir).filePath(QStringLiteral("compiler.log"));
 +    QProcess process;
@@ -1589,12 +1652,24 @@ index 0000000..cd3b41b
 +    if (!process.waitForStarted())
 +        throw std::runtime_error(process.errorString().toStdString());
 +    // Even the small stock model took over three minutes on a cold Peano run.
-+    const bool finished = process.waitForFinished(600'000);
++    QElapsedTimer elapsed;
++    elapsed.start();
++    bool finished = false;
++    while (!QThread::currentThread()->isInterruptionRequested() && elapsed.elapsed() < 600'000)
++    {
++        if (process.waitForFinished(100) || process.state() == QProcess::NotRunning)
++        {
++            finished = true;
++            break;
++        }
++    }
 +    if (!finished)
 +    {
 +        process.kill();
 +        process.waitForFinished();
 +    }
++    if (QThread::currentThread()->isInterruptionRequested())
++        throw std::runtime_error("NPU compilation cancelled");
 +
 +    QFile log(log_path);
 +    QByteArray tail;
@@ -1628,7 +1703,8 @@ index 0000000..cd3b41b
 +}
 +
 +Ort::Session get_or_compile_model(Ort::Env& env, const Ort::SessionOptions& opts,
-+                                  const QString& source, const Choice& choice)
++                                  const QString& source, const Choice& choice,
++                                  void (*compiling)(void*), void* context)
 +{
 +    const auto file = cache_file(source, choice);
 +    const std::string ep = choice.ep.EpName();
@@ -1665,6 +1741,8 @@ index 0000000..cd3b41b
 +                    bool published = false;
 +                    try
 +                    {
++                        if (compiling)
++                            compiling(context);
 +                        compile_model(source, path, choice, temporary.path());
 +                        // Same-volume publication; readers never see a partial model.
 +                        published = QFile::rename(path, file);
@@ -1679,7 +1757,7 @@ index 0000000..cd3b41b
 +                    {
 +                        if (published)
 +                            QFile::remove(file);
-+                        if (ep == vitisai)
++                        if (ep == vitisai && !QThread::currentThread()->isInterruptionRequested())
 +                            record_compile_failure(marker);
 +                        throw;
 +                    }
@@ -1687,6 +1765,8 @@ index 0000000..cd3b41b
 +            }
 +            catch (const std::exception& e)
 +            {
++                if (QThread::currentThread()->isInterruptionRequested())
++                    throw;
 +                qDebug() << "tracker/nn: NPU model cache:" << e.what();
 +            }
 +        }
@@ -1741,7 +1821,8 @@ index 0000000..cd3b41b
 +}
 +
 +std::optional<PoseSession> create_pose_session(Ort::Env& env, const Ort::SessionOptions& cpu_opts,
-+                                              const QString& source_model, const QString& selection)
++                                              const QString& source_model, const QString& selection,
++                                              void (*compiling)(void*), void* context)
 +{
 +    if (selection == QStringLiteral("cpu"))
 +        return std::nullopt;
@@ -1765,6 +1846,8 @@ index 0000000..cd3b41b
 +    const bool automatic = selection.isEmpty() || selection == QStringLiteral("auto_npu");
 +    for (const auto& choice : choices)
 +    {
++        if (QThread::currentThread()->isInterruptionRequested())
++            return std::nullopt;
 +        if (!automatic && selection != choice.selection)
 +            continue;
 +        try
@@ -1776,7 +1859,7 @@ index 0000000..cd3b41b
 +            const auto version = Ort::Session{env, source_model.toStdWString().c_str(), metadata_opts}
 +                                     .GetModelMetadata().GetVersion();
 +            auto opts = configure_pose_session_options(env, cpu_opts, choice.ep);
-+            auto session = get_or_compile_model(env, opts, source_model, choice);
++            auto session = get_or_compile_model(env, opts, source_model, choice, compiling, context);
 +            return PoseSession{std::move(session), std::max<int64_t>(version, 0),
 +                               QStringLiteral("NPU (%1)").arg(QString::fromUtf8(choice.ep.EpName()))};
 +        }
@@ -1792,10 +1875,10 @@ index 0000000..cd3b41b
 +#endif
 diff --git a/tracker-neuralnet/winml_ep_manager.h b/tracker-neuralnet/winml_ep_manager.h
 new file mode 100644
-index 0000000..1fb6238
+index 0000000..3263447
 --- /dev/null
 +++ b/tracker-neuralnet/winml_ep_manager.h
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,42 @@
 +#pragma once
 +
 +#include "tracker-neuralnet-config.h"
@@ -1833,7 +1916,8 @@ index 0000000..1fb6238
 +};
 +
 +std::optional<PoseSession> create_pose_session(Ort::Env& env, const Ort::SessionOptions& cpu_opts,
-+                                              const QString& source_model, const QString& selection);
++                                              const QString& source_model, const QString& selection,
++                                              void (*compiling)(void*) = nullptr, void* context = nullptr);
 +
 +} // namespace neuralnet_tracker_ns::winml
 +#endif

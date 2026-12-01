@@ -1,0 +1,39 @@
+# FreeTrack Studio
+
+A Windows head-tracking test scene for OpenTrack's **freetrack 2.0 Enhanced** output. The scene requires OpenGL 3.3 Core.
+
+**Double-click `dist\FreeTrack-Studio-Windows-x64\FreeTrack-Studio.exe`** to launch. No PowerShell or MSYS2 setup is needed to run the packaged app. Keep the DLLs, `platforms` folder, and `qt.conf` next to the executable. If you move it, move the whole folder.
+
+## Controls
+
+1. In OpenTrack, select **freetrack 2.0 Enhanced** as the output and start tracking.
+2. Leave the simulator on **FreeTrack shared memory**. The status turns green when the output frame counter moves. This input is read-only and does not change the registered game ID. OpenTrack and the simulator must run in the same Windows session.
+3. Press **C** or **F12** to recenter the simulator. This does not recenter OpenTrack or change the telemetry.
+4. Press **1**, **2**, or **3** for head aim, the orbitable external head, or both. Drag the external view to orbit. The orange ghost shows raw pose when available.
+5. For a test without OpenTrack, select **Mouse**. Drag in the main scene to look. Use **WASD** to move, **R/F** to move up/down, and **Q/E** to roll.
+
+Use **Space** or click in the main scene to confirm alignment in the fixed grid or precision flick exercises. **Dwell lock** is also available for these exercises.
+
+Select **Moving marker** to practice one of two flight-sim interactions:
+
+- **IR:** Sweep the reticle across the marker to score an acquisition. No press or dwell is required. Hold on it and it counts only once until you leave and re-enter.
+- **Lock:** Put the marker's center in the **4° × 4°** box (±2° in each screen axis) and press **Space** or click once. Keep the marker in the box until the progress ring completes. Leaving the box early fails the attempt. **Lock confirmation** defaults to **500 ms** and is adjustable from **0 to 5000 ms**. Set it to zero for instant confirmation.
+
+Adjust the yaw and pitch travel, the duration of each motion cycle, and the visual marker diameter. Set both travel values to zero for a stationary marker. Changing a marker setting restarts the drill. Marker diameter changes IR overlap, but does not change the Lock box.
+
+The pose table shows degrees and millimeters, plus one-second mapped-pose RMS deviation and peak-to-peak spread. Hold still to measure jitter; intentional movement also contributes. The graph shows the last five seconds, and the status rate comes from publisher frame counts, not render rate.
+
+**Correct tracker axes** flips Pitch, X, and Z in the scene and is on by default. It leaves Yaw, Roll, and Y unchanged. Turn it off if your OpenTrack profile already compensates for those directions, or use **Invert** to adjust individual axes. The correction does not change mouse controls or telemetry.
+
+The optional DLL modes use the registry paths set by OpenTrack and are intended to test OpenTrack's own client DLLs. Enable the corresponding interface in the OpenTrack output settings. NPClient uses profile 0, can change the current game ID, and supplies mapped data only. Use the default shared-memory mode if a game is already connected.
+
+## Rebuild or test
+
+Packaging uses the same MSYS2 UCRT64 CMake, Ninja, GCC and Qt 6 Base packages as the native OpenTrack build. From the repository root:
+
+```powershell
+.\freetrack-sim\package.ps1
+.\freetrack-sim\build-and-run.ps1 -Test
+```
+
+Pass `-UcrtBin` if MSYS2 is installed elsewhere. If the previous simulator is still running, close it before overwriting the default package, or pass `-OutputDirectory` to build into a separate folder. On an interactive Windows desktop with Qt 6 Test installed, add `-DesktopTest` to check rendering, controls and reconnection against an isolated test stream. The test opens a window briefly.

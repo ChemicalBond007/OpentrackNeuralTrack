@@ -11,6 +11,10 @@ This workspace keeps the Python prototype and native OpenTrack changes separate 
 
 Keep downloads, Python 3.12, the venv, and build output in this workspace on `D:`. Set `TEMP` and `TMP` to `.cache/tmp` and `PIP_CACHE_DIR` to `.cache/pip` for setup and runs. Windows manages its own App SDK and certified EP MSIX registrations.
 
+## FreeTrack simulator
+
+For a separate Windows viewer that tests OpenTrack's FreeTrack output in a 3D scene, see the [FreeTrack simulator](freetrack-sim/README.md).
+
 ## Prototype
 
 Use unpackaged x64 Python 3.12 and create `prototype/.venv`. Install `wasdk-Microsoft.Windows.AI.MachineLearning[all]`, `wasdk-Microsoft.Windows.ApplicationModel.DynamicDependency.Bootstrap`, `onnxruntime-windowsml`, `opencv-python`, `numpy`, `scipy`, `onnx`, and `h5py` there. The Python Windows ML projection needs the matching Windows App SDK Runtime.
@@ -34,6 +38,8 @@ The validator returns a nonzero exit code if it cannot verify at least 70% of or
 VitisAI `2.1000.81.0` can pass a truncated `WindowsApps` path to Peano when a standard Windows user cannot resolve its DLL's short path. The prototype and native tracker register the DLL through a user-owned NTFS junction when needed. The junction is reused or updated when the package path changes. No administrator privileges, Developer Mode, DLL copies, `WindowsApps` changes, or edits to the stock models are needed.
 
 ## Native build
+
+For a standalone sender, run `.\native\package-sender.ps1` and extract `dist\NeuralTrack-UDP-Windows-x64.zip`. Launch `NeuralTrack-UDP.exe`, choose your camera and compute device in **Tracker settings**, then click **Start**. The sender does not require Python or an OpenTrack installation. To receive and filter the poses in OpenTrack, select **UDP over network**, port **4242**, and use your existing Accela profile. See the [sender guide](native/SENDER.md).
 
 Install the UCRT64 builds of CMake, Ninja, Qt 6 Base, Qt 6 Tools, Qt 6 Declarative, and OpenCV into the existing MSYS2 tree. Qt 6 Declarative supplies `Qt6Qml.dll` for the Qt translation tools. The build script compiles the existing translation files without updating their sources. With the pinned OpenTrack checkout and NuGet package in place:
 

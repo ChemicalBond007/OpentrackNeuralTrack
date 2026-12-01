@@ -1,7 +1,8 @@
 param(
     [string]$UcrtBin = 'D:\msys64\ucrt64\bin',
     [string]$WindowsMLDir,
-    [ValidateRange(1, 64)][int]$Parallel = 8
+    [ValidateRange(1, 64)][int]$Parallel = 8,
+    [switch]$PortableBuild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,6 +41,13 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $cmake = Join-Path $UcrtBin 'cmake.exe'
+$releaseFlags = @()
+if ($PortableBuild) {
+    # Upstream supplies -march=native on the first GNU configure.
+    $releaseFlags = @('-D__otr_compile_flags_set:INTERNAL=TRUE',
+        '-DCMAKE_C_FLAGS=-Wall -Wextra -Wpedantic', '-DCMAKE_CXX_FLAGS=-Wall -Wextra -Wpedantic',
+        '-DCMAKE_C_FLAGS_RELEASE=-O3 -march=x86-64', '-DCMAKE_CXX_FLAGS_RELEASE=-O3 -march=x86-64')
+}
 # PowerShell 5.1 turns redirected native stderr into error records even on
 # exit 0. CMake also uses stderr for ordinary status messages.
 $ErrorActionPreference = 'Continue'
@@ -50,7 +58,7 @@ $ErrorActionPreference = 'Continue'
     "-DCMAKE_INSTALL_PREFIX=$install" `
     '-DOPENTRACK_USE_WINDOWS_ML=ON' `
     '-DOPENTRACK_UPDATE_TRANSLATIONS=OFF' `
-    "-DWindowsML_DIR=$WindowsMLDir"
+    "-DWindowsML_DIR=$WindowsMLDir" @releaseFlags
 if ($LASTEXITCODE -ne 0) { throw 'OpenTrack configure failed.' }
 
 & $cmake --build $build --parallel $Parallel
