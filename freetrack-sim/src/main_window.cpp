@@ -78,9 +78,9 @@ MainWindow::MainWindow(QString mapping, QString mutex) : receiver(std::move(mapp
         engine.cone=v;
         if (drill->currentIndex()==1) engine.reset(Drill::Flick,now());
     });
-    auto markerMode=combo("Marker mode",{"IR · sweep to acquire","Lock · press inside 4° × 4°"});
+    auto markerMode=combo("Marker mode",{"IR · sweep to acquire","Lock · press to open window"});
     markerMode->setObjectName("markerMode");
-    auto lockTime=spin("Lock confirmation",0,5000,engine.marker.lockMs," ms",[this](int v){
+    auto lockTime=spin("Lock window",0,5000,engine.marker.lockMs," ms",[this](int v){
         engine.cancelLock();
         engine.marker.lockMs=v;
     });
@@ -304,7 +304,7 @@ void MainWindow::tick()
         summary+=QString("  ·  %1° overshoot").arg(s.overshoot,0,'f',2);
     if (s.elapsed>0) summary+=QString("\nOn marker %1%  ·  Mean error %2°")
         .arg(s.tracked*100/s.elapsed,0,'f',1).arg(s.integratedError/s.elapsed,0,'f',2);
-    if (engine.confirmingLock()) summary+="\nConfirming… Keep the marker inside the box.";
+    if (engine.lockWindowOpen()) summary+="\nLock window open. Sweep across the marker.";
     score->setText(summary);
     const auto [rms,spread]=history.stability(t);
     auto number=[](double v){return QString::number(v,'f',2);};

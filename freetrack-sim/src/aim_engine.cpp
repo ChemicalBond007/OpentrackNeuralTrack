@@ -18,12 +18,11 @@ double angle(QVector3D a, QVector3D b)
     return std::atan2(QVector3D::crossProduct(a,b).length(), QVector3D::dotProduct(a,b)) / rad;
 }
 constexpr float markerDistance = 8;
-std::optional<QPointF> projectedMarker(const Camera& camera, QVector3D target, float radius = 0)
+std::optional<QPointF> projectedMarker(const Camera& camera, QVector3D target, float radius)
 {
     const auto local = camera.rotation.conjugated().rotatedVector(target-camera.eye);
     if (local.z() >= -.035f) return {};
-    const auto divisor = radius > 0 ? radius : -local.z();
-    return QPointF(local.x()/divisor,local.y()/divisor);
+    return QPointF(local.x()/radius,local.y()/radius);
 }
 
 double closestToCenter(QPointF a, QPointF b)
@@ -33,6 +32,47 @@ double closestToCenter(QPointF a, QPointF b)
     const auto fraction=length2 > 0 ? std::clamp(-QPointF::dotProduct(a,segment)/length2,0.,1.) : 0.;
     const auto nearest=a+fraction*segment;
     return std::hypot(nearest.x(),nearest.y());
+}
+
+// The marker faces the camera, so at its depth the box is a square in
+// the same plane as the marker disk.
+double lockGap(QVector3D point, float radius)
+{
+    const double half = -point.z()*lockHalfSlope();
+    return std::hypot(std::max(std::abs(double(point.x()))-half,0.),
+                      std::max(std::abs(double(point.y()))-half,0.))-radius;
+}
+
+std::optional<double> firstOverlap(QVector3D a, QVector3D b, float radius, double end)
+{
+    // Interpolate between samples only within the visible depth and time window.
+    constexpr double nearDepth = -.035;
+    double lo=0, hi=end;
+    if (a.z()>nearDepth && b.z()>nearDepth) return {};
+    if (a.z()>nearDepth) lo=(nearDepth-a.z())/(b.z()-a.z());
+    if (b.z()>nearDepth) hi=std::min(hi,(nearDepth-a.z())/(b.z()-a.z()));
+    if (lo>hi) return {};
+    auto gap=[&](double t){ return lockGap(a+float(t)*(b-a),radius); };
+    if (gap(lo)<=0) return lo;
+
+    // Distance to the changing square is convex along a linear segment.
+    double left=lo, right=hi;
+    for (int i=0;i<32;++i) {
+        const double step=(right-left)/3;
+        if (gap(left+step)<gap(right-step)) right-=step;
+        else left+=step;
+    }
+    double hit=(left+right)/2;
+    if (gap(hit)>0) {
+        if (gap(hi)>0) return {};
+        hit=hi;
+    }
+    for (int i=0;i<24;++i) {
+        const double mid=(lo+hit)/2;
+        if (gap(mid)<=0) hit=mid;
+        else lo=mid;
+    }
+    return hit;
 }
 }
 
@@ -94,7 +134,7 @@ void AimEngine::spawn(double now)
     }
 }
 
-void AimEngine::evaluate(const Camera& camera)
+void AimEngine::evaluate(const Camera& camera, QVector3D lockPoint)
 {
     aimed.reset();
     const auto dir = camera.forward();
@@ -105,11 +145,10 @@ void AimEngine::evaluate(const Camera& camera)
         const auto offset = t.position - camera.eye;
         currentError = std::min(currentError, angle(dir,offset));
         if (moving()) {
-            const bool button=marker.mode==MarkerMode::Lock;
-            const auto point=projectedMarker(camera,t.position,button ? 0 : t.radius);
-            if (point && (button ? std::abs(point->x()) <= lockHalfSlope() &&
-                                   std::abs(point->y()) <= lockHalfSlope() :
-                                   std::hypot(point->x(),point->y()) <= 1)) aimed=i;
+            if (marker.mode==MarkerMode::Lock) {
+                if (lockPoint.z()<=-.035f && lockGap(lockPoint,t.radius)<=0) aimed=i;
+            } else if (auto point=projectedMarker(camera,t.position,t.radius);
+                       point && std::hypot(point->x(),point->y())<=1) aimed=i;
             continue;
         }
         // The rings lie in a plane facing the neutral seat.
@@ -145,7 +184,10 @@ void AimEngine::update(const Camera& camera, double now, bool live)
                                             marker.pitch*std::sin(2*std::numbers::pi*motionTime/marker.pitchPeriod))
                                   *markerDistance;
     }
-    evaluate(camera);
+    const bool lockMode=moving() && marker.mode==MarkerMode::Lock;
+    const auto lockPoint=lockMode ? camera.rotation.conjugated().rotatedVector(
+        targets_.front().position-camera.eye) : QVector3D{};
+    evaluate(camera,lockPoint);
     if (aimed && currentAcquire < 0) currentAcquire = int((now-start)*1000);
     if (moving()) {
         score.elapsed += dt;
@@ -161,23 +203,30 @@ void AimEngine::update(const Camera& camera, double now, bool live)
                 if (closest <= 1) {
                     currentError=std::atan2(closest*target.radius,(target.position-camera.eye).length())/rad;
                     currentAcquire=int((now-start)*1000);
-                    aimed=0;
-                    record(now);
-                    aimed.reset();
+                    record(now,true);
                 }
             } else if (aimed && !wasInside) {
                 currentAcquire=int((now-start)*1000);
-                record(now);
+                record(now,true);
             }
             latched=aimed;
             previousMarker=point;
         } else if (lockStarted) {
-            if (!aimed || now >= *lockStarted + marker.lockMs / 1000.0) {
-                currentAcquire=int(std::lround((now-*lockStarted)*1000));
-                record(now);
+            const double deadline=*lockStarted+marker.lockMs/1000.;
+            const double interval=now-previousLockTime;
+            const double end=interval>0 ? std::clamp((deadline-previousLockTime)/interval,0.,1.) : 1.;
+            auto hit=firstOverlap(previousLockPoint,lockPoint,targets_.front().radius,end);
+            if (hit || now>=deadline) {
+                const double eventTime=hit ? previousLockTime+*hit*interval : deadline;
+                if (hit)
+                    currentError=angle({0,0,-1},previousLockPoint+float(*hit)*(lockPoint-previousLockPoint));
+                currentAcquire=int(std::lround((eventTime-*lockStarted)*1000));
+                record(now,hit.has_value());
                 cancelLock();
             } else {
                 progress=(now-*lockStarted)*1000/marker.lockMs;
+                previousLockPoint=lockPoint;
+                previousLockTime=now;
             }
         }
         return;
@@ -202,28 +251,32 @@ void AimEngine::update(const Camera& camera, double now, bool live)
 void AimEngine::trigger(const Camera& camera, double now)
 {
     if (moving() && (marker.mode == MarkerMode::IR || lockStarted)) return;
-    evaluate(camera);
+    const auto lockPoint=moving() ? camera.rotation.conjugated().rotatedVector(
+        targets_.front().position-camera.eye) : QVector3D{};
+    evaluate(camera,lockPoint);
     if (moving()) {
         currentAcquire=0;
-        if (aimed && marker.lockMs > 0) {
+        if (!aimed && marker.lockMs > 0) {
             lockStarted=now;
+            previousLockPoint=lockPoint;
+            previousLockTime=now;
             feedbackUntil=0;
             return;
         }
     }
-    record(now);
+    record(now,aimed.has_value());
     if (aimed && mode == Drill::Flick) spawn(now);
 }
 
-void AimEngine::record(double now)
+void AimEngine::record(double now, bool hit)
 {
     ++score.attempts;
-    lastHit = aimed.has_value();
+    lastHit = hit;
     feedbackUntil = now + 1.4;
     score.error = currentError;
     score.overshoot = peak;
     score.acquireMs = currentAcquire >= 0 ? currentAcquire : int((now-start)*1000);
-    if (aimed) ++score.hits;
+    if (hit) ++score.hits;
 }
 
 void History::add(double now, const PoseSample& sample)

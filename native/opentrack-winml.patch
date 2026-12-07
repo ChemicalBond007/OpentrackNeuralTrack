@@ -22,6 +22,17 @@ index 21284a0..3f28e79 100644
      add_custom_command(OUTPUT "${stamp}"
                         COMMAND "${lupdate-binary}"
                         -I "${CMAKE_SOURCE_DIR}"
+diff --git a/tracker-easy/tracker-easy.h b/tracker-easy/tracker-easy.h
+index 4510fc7..c1f24c7 100644
+--- a/tracker-easy/tracker-easy.h
++++ b/tracker-easy/tracker-easy.h
+@@ -27,5 +27,6 @@
+ #include <opencv2/video/tracking.hpp>
+ 
+ #include <QThread>
++#include <QTimer>
+ #include <QMutex>
+ #include <QLayout>
 diff --git a/tracker-neuralnet/CMakeLists.txt b/tracker-neuralnet/CMakeLists.txt
 index 979d3fa..2466aca 100644
 --- a/tracker-neuralnet/CMakeLists.txt
@@ -385,11 +396,10 @@ index 64fa43e..34a8f26 100644
  }
  
 diff --git a/tracker-neuralnet/ftnoir_tracker_neuralnet.cpp b/tracker-neuralnet/ftnoir_tracker_neuralnet.cpp
-index d81b51c..cdd7184 100644
+index d81b51c..48267c3 100644
 --- a/tracker-neuralnet/ftnoir_tracker_neuralnet.cpp
 +++ b/tracker-neuralnet/ftnoir_tracker_neuralnet.cpp
-@@ -28,12 +28,16 @@
- #include <QFile>
+@@ -29,10 +29,16 @@
  #include <QFileDialog>
  #include <QFileInfo>
 +#include <QMetaObject>
@@ -399,23 +409,21 @@ index d81b51c..cdd7184 100644
  
  #include <algorithm>
  #include <chrono>
++#include <condition_variable>
++#include <thread>
  #include <cmath>
  #include <cstdio>
 +#include <mutex>
  #include <stdexcept>
  #include <string>
- #include <unordered_map>
-@@ -55,7 +59,7 @@ using vec2 = vec<2>;
- using vec3 = vec<3>;
+@@ -56,5 +62,5 @@ using vec3 = vec<3>;
  using mat33 = mat<3, 3>;
  
 -#if _MSC_VER
 +#ifdef _WIN32
  std::wstring convert(const QString& s)
  {
-     return s.toStdWString();
-@@ -67,6 +71,13 @@ std::string convert(const QString& s)
- }
+@@ -68,4 +74,11 @@ std::string convert(const QString& s)
  #endif
  
 +#ifdef HAVE_WINDOWS_ML
@@ -427,9 +435,51 @@ index d81b51c..cdd7184 100644
 +
  QDir get_default_model_directory()
  {
-     return QDir(OPENTRACK_BASE_PATH + "/" OPENTRACK_LIBRARY_PATH "models");
-@@ -431,7 +442,7 @@ bool NeuralNetTracker::detect()
-         }
+@@ -327,5 +340,5 @@ void ImagePyramid::init(const cv::Mat& image)
+     images_[0] = image;
+     depth_ = 1;
+-    const bool is_color = images_[0].channels()==3;
++    greyscale_valid_.fill(false);
+     while (depth_ < static_cast<int>(images_.size()) && images_[depth_-1].cols >= (MIN_WIDTH*2))
+     {
+@@ -333,19 +346,18 @@ void ImagePyramid::init(const cv::Mat& image)
+         ++depth_;
+     }
+-    for (int i=0; i<depth_; ++i)
++}
++
++const cv::Mat& ImagePyramid::greyscale(int level) const
++{
++    if (images_[level].channels() == 1)
++        return images_[level];
++    if (!greyscale_valid_[level])
+     {
+-        if (is_color)
+-        {
+-            cv::cvtColor(images_[i], greyscale_[i], cv::COLOR_BGR2GRAY);
+-        }
+-        else
+-        {
+-            greyscale_[i] = images_[i];
+-        }
++        cv::cvtColor(images_[level], greyscale_[level], cv::COLOR_BGR2GRAY);
++        greyscale_valid_[level] = true;
+     }
++    return greyscale_[level];
+ }
+ 
+-
+-
+ class GuardedThreadCountSwitch
+ {
+@@ -372,5 +384,5 @@ public:
+ };
+ 
+-bool NeuralNetTracker::detect()
++std::optional<PoseEstimator::Face> NeuralNetTracker::detect()
+ {
+     double inference_time = 0.;
+@@ -432,10 +444,10 @@ bool NeuralNetTracker::detect()
      }
  
 -    if (!last_roi_)
@@ -437,8 +487,13 @@ index d81b51c..cdd7184 100644
      {
          // Last iteration the tracker failed to generate a trustworthy
          // roi and the localizer also cannot find a face.
-@@ -449,6 +460,14 @@ bool NeuralNetTracker::detect()
+-        draw_gizmos({}, {});
+-        return false;
++        publish_pose(nullptr);
++        return {};
+     }
  
+@@ -450,10 +462,18 @@ bool NeuralNetTracker::detect()
      auto face = poseestimator_->run(pyramid_.greyscale(input_depth), input_roi);
      inference_time += poseestimator_->last_inference_time_millis();
 +
@@ -452,17 +507,75 @@ index d81b51c..cdd7184 100644
      
      if (!face)
      {
-@@ -487,7 +506,7 @@ void NeuralNetTracker::draw_gizmos(const std::optional<PoseEstimator::Face>& fac
-     const auto& reference_image = pyramid_.coarsest_greyscale();
+         last_roi_.reset();
+-        draw_gizmos({}, {});
+-        return false;
++        publish_pose(nullptr);
++        return {};
+     }
+ 
+@@ -468,25 +488,43 @@ bool NeuralNetTracker::detect()
+     last_pose_ = pose;
+ 
+-    Affine pose_affine = { pose.rot.toRotMat3x3(cv::QUAT_ASSUME_UNIT), pose.pos };
++    const Affine pose_affine = { pose.rot.toRotMat3x3(cv::QUAT_ASSUME_UNIT), pose.pos };
++    publish_pose(&pose_affine);
++    return face;
++}
++
++static void affine_to_pose(const Affine& tmp, double* data);
++
++void NeuralNetTracker::set_pose_callback(PoseCallback cb, void* context)
++{
++    QMutexLocker lck(&callback_mtx_);
++    pose_callback_ = cb;
++    pose_context_ = context;
++}
+ 
++void NeuralNetTracker::publish_pose(const Affine* pose)
++{
+     {
+         QMutexLocker lck(&mtx_);
+-        last_pose_affine_ = pose_affine;
++        tracking_valid_ = pose != nullptr;
++        if (pose)
++            last_pose_affine_ = *pose;
+     }
+ 
+-    draw_gizmos(*face, last_pose_affine_);
+-
+-    return true;
++    QMutexLocker lck(&callback_mtx_);
++    if (pose_callback_)
++    {
++        double data[6];
++        if (pose)
++            affine_to_pose(*pose, data);
++        pose_callback_(pose ? data : nullptr, pose != nullptr, pose_context_);
++    }
+ }
+ 
+ void NeuralNetTracker::draw_gizmos(const std::optional<PoseEstimator::Face>& face, const Affine& pose)
+ {
+-    if (!is_visible_)
+-        return;
+-
+-    const auto& reference_image = pyramid_.coarsest_greyscale();
++    const auto& reference_image = pyramid_.coarsest_image();
      preview_.draw_gizmos(face, last_roi_, last_localizer_roi_, world_to_image(pose.t, reference_image.size(), intrinsics_));
  
 -    if (settings_.show_network_input)
 +    if (settings_.show_network_input && poseestimator_)
      {
          cv::Mat netinput = poseestimator_->last_network_input();
-         preview_.overlay_netinput(netinput);
-@@ -540,17 +559,19 @@ NeuralNetTracker::~NeuralNetTracker()
-     requestInterruption();
+@@ -497,5 +535,5 @@ void NeuralNetTracker::draw_gizmos(const std::optional<PoseEstimator::Face>& fac
+ QuatPose NeuralNetTracker::transform_to_world_pose(const cv::Quatf& face_rotation, const cv::Point2f& face_xy, const float face_size) const
+ {
+-    const auto& reference_image = pyramid_.coarsest_greyscale();
++    const auto& reference_image = pyramid_.coarsest_image();
+     const vec3 face_world_pos = image_to_world(face_xy.x, face_xy.y, face_size, HEAD_SIZE_MM, reference_image.size(), intrinsics_);
+ 
+@@ -541,15 +579,17 @@ NeuralNetTracker::~NeuralNetTracker()
      wait();
      // fast start/stop causes breakage
 -    portable::sleep(1000);
@@ -486,9 +599,7 @@ index d81b51c..cdd7184 100644
 +    if ((!localizer_ || !poseestimator_) && !prepare_models())
          return error("Couldn't initialize the model.");
  
-     if (!open_camera())
-@@ -567,7 +588,21 @@ module_status NeuralNetTracker::start_tracker(QFrame* videoframe)
-     return status_ok();
+@@ -568,5 +608,19 @@ module_status NeuralNetTracker::start_tracker(QFrame* videoframe)
  }
  
 -bool NeuralNetTracker::load_and_initialize_model()
@@ -509,9 +620,7 @@ index d81b51c..cdd7184 100644
 +                                                 [[maybe_unused]] void* context)
  {
      const QString localizer_model_path_enc = OPENTRACK_BASE_PATH + "/" OPENTRACK_LIBRARY_PATH "/models/head-localizer.onnx";
-     const QString poseestimator_model_path_enc = get_posenet_filename();
-@@ -578,20 +613,50 @@ bool NeuralNetTracker::load_and_initialize_model()
-     {
+@@ -579,12 +633,5 @@ bool NeuralNetTracker::load_and_initialize_model()
          env_ = Ort::Env{ OrtLoggingLevel::ORT_LOGGING_LEVEL_ERROR, "tracker-neuralnet" };
  
 -        auto opts = Ort::SessionOptions{};
@@ -525,7 +634,7 @@ index d81b51c..cdd7184 100644
 +        auto opts = make_cpu_session_options();
          allocator_info_ = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
  
-         localizer_.emplace(allocator_info_, Ort::Session{ env_, convert(localizer_model_path_enc).c_str(), opts });
+@@ -592,5 +639,42 @@ bool NeuralNetTracker::load_and_initialize_model()
  
          qDebug() << "Loading pose net " << poseestimator_model_path_enc;
 +#ifdef HAVE_WINDOWS_ML
@@ -568,9 +677,7 @@ index d81b51c..cdd7184 100644
 +#endif
      }
      catch (const Ort::Exception& e)
-     {
-@@ -607,6 +672,41 @@ bool NeuralNetTracker::load_and_initialize_model()
-     return true;
+@@ -608,4 +692,45 @@ bool NeuralNetTracker::load_and_initialize_model()
  }
  
 +#ifdef _WIN32
@@ -579,6 +686,12 @@ index d81b51c..cdd7184 100644
 +                                                          void* context)
 +{
 +    return static_cast<NeuralNetTracker*>(tracker)->prepare_models(compiling, context);
++}
++
++extern "C" OTR_PLUGIN_EXPORT void SetNeuralNetPoseCallback(ITracker* tracker, NeuralNetTracker::PoseCallback cb,
++                                                           void* context)
++{
++    static_cast<NeuralNetTracker*>(tracker)->set_pose_callback(cb, context);
 +}
 +#endif
 +
@@ -610,9 +723,177 @@ index d81b51c..cdd7184 100644
 +
  bool NeuralNetTracker::open_camera()
  {
-     int rint = std::clamp(*settings_.resolution, 0, (int)std::size(resolution_choices) - 1);
-@@ -778,11 +878,19 @@ Affine NeuralNetTracker::pose()
-     return last_pose_affine_;
+@@ -632,4 +757,7 @@ bool NeuralNetTracker::open_camera()
+ 
+     args.use_mjpeg = settings_.use_mjpeg;
++#ifdef _WIN32
++    args.auto_exposure = settings_.auto_exposure;
++#endif
+ 
+     if (!camera_->start(args))
+@@ -639,4 +767,10 @@ bool NeuralNetTracker::open_camera()
+     }
+ 
++#ifdef _WIN32
++    if (args.auto_exposure)
++        exposure_status_ = args.auto_exposure_applied ? tr("Auto exposure accepted") : tr("Auto exposure unavailable");
++    else
++        exposure_status_.clear();
++#endif
+     return true;
+ }
+@@ -644,63 +778,101 @@ bool NeuralNetTracker::open_camera()
+ void NeuralNetTracker::run()
+ {
+-    preview_.init(*video_widget_);
+-
+     GuardedThreadCountSwitch switch_num_threads_to(num_threads_);
+ 
+-    std::chrono::high_resolution_clock clk;
+-
+-    while (!isInterruptionRequested())
+-    {
+-        is_visible_ = check_is_visible();
+-        auto t = clk.now();
++    std::mutex frame_mtx;
++    std::condition_variable frame_cv;
++    cv::Mat latest_frame;
++    cv::Size latest_size;
++    bool ready = false;
++    bool valid = false;
++
++    // The camera owns the read buffer. Only hand off an owned, cropped copy.
++    // jthread joins before the mailbox and camera can be destroyed.
++    std::jthread capture([&](std::stop_token stop) {
++        cv::Mat scratch;
++        while (!stop.stop_requested())
+         {
+-            QMutexLocker l(&camera_mtx_);
+-
+-            auto [img, res] = camera_->get_frame();
+-
+-            if (!res)
++            cv::Size raw_size;
++            bool captured = false;
+             {
+-                l.unlock();
+-                portable::sleep(100);
+-                continue;
++                QMutexLocker l(&camera_mtx_);
++                auto [img, ok] = camera_->get_frame();
++                if (ok && (img.channels == 1 || img.channels == 3) &&
++                    img.width >= 16 && img.height >= 16)
++                {
++                    copy_frame(img, scratch);
++                    raw_size = { img.width, img.height };
++                    captured = true;
++                }
+             }
+-            if (img.channels != 1 && img.channels != 3)
+             {
+-                qDebug() << "Can't handle" << img.channels << "color channels";
+-                return;
++                std::lock_guard l(frame_mtx);
++                if (captured)
++                {
++                    std::swap(latest_frame, scratch);
++                    latest_size = raw_size;
++                }
++                valid = captured;
++                ready = true;
+             }
++            frame_cv.notify_one();
++            if (!captured && !stop.stop_requested())
++                portable::sleep(100);
++        }
++    });
+ 
++    using clock = std::chrono::steady_clock;
++    auto last_frame_time = clock::now();
++    while (!isInterruptionRequested())
++    {
++        cv::Size raw_size;
++        bool captured;
++        {
++            std::unique_lock l(frame_mtx);
++            if (!frame_cv.wait_for(l, std::chrono::milliseconds(50), [&] { return ready; }))
++                continue;
++            if (isInterruptionRequested())
++                break;
++            captured = valid;
++            if (captured)
+             {
+-                QMutexLocker lck{ &stats_mtx_ };
+-                resolution_ = { img.width, img.height };
++                std::swap(frame_copy_, latest_frame);
++                raw_size = latest_size;
+             }
+-
+-            copy_frame(img, frame_copy_);
++            ready = false;
+         }
+ 
+-        pyramid_.init(frame_copy_);
+-        intrinsics_ = make_intrinsics(aspect(pyramid_.image()), settings_);
+-
+-        if (is_visible_)
++        if (!captured)
+         {
+-            preview_.copy_video_frame(pyramid_.coarsest_image());
++            publish_pose(nullptr);
++            continue;
+         }
+ 
+-        bool tracked = detect();
++        const auto now = clock::now();
++        update_fps(std::chrono::duration<double>(now - last_frame_time).count());
++        last_frame_time = now;
+         {
+-            QMutexLocker lck(&mtx_);
+-            tracking_valid_ = tracked;
++            QMutexLocker lck(&stats_mtx_);
++            resolution_ = raw_size;
+         }
+ 
+-        if (is_visible_)
++        pyramid_.init(frame_copy_);
++        intrinsics_ = make_intrinsics(aspect(pyramid_.image()), settings_);
++        auto face = detect();
++
++        if (check_is_visible())
+         {
+-            preview_.copy_to_widget(*video_widget_);
++            auto [w, h] = video_widget_->preview_size();
++            if (w > 0 && h > 0)
++            {
++                preview_.init(*video_widget_);
++                preview_.copy_video_frame(pyramid_.coarsest_image());
++                draw_gizmos(face, face ? last_pose_affine_ : Affine{});
++                preview_.copy_to_widget(*video_widget_);
++            }
+         }
+-
+-        update_fps(std::chrono::duration_cast<std::chrono::milliseconds>(clk.now() - t).count() * 1.e-3);
+     }
+ }
+ 
+-
+ void NeuralNetTracker::copy_frame(const video::frame& frame, cv::Mat& dest) const
+ {
+@@ -744,7 +916,10 @@ void NeuralNetTracker::data(double* data)
+     }();
+ 
+-    if (std::isnan(data[0]))
+-        return;
++    if (!std::isnan(data[0]))
++        affine_to_pose(tmp, data);
++}
+ 
++static void affine_to_pose(const Affine& tmp, double* data)
++{
+     const auto& mx = tmp.R.col(0);
+     const auto& my = tmp.R.col(1);
+@@ -779,4 +954,11 @@ Affine NeuralNetTracker::pose()
  }
  
 +#ifdef HAVE_WINDOWS_ML
@@ -624,15 +905,13 @@ index d81b51c..cdd7184 100644
 +#else
  std::tuple<cv::Size, double, double> NeuralNetTracker::stats() const
  {
-     QMutexLocker lck(&stats_mtx_);
+@@ -784,4 +966,5 @@ std::tuple<cv::Size, double, double> NeuralNetTracker::stats() const
      return { resolution_, fps_, inference_time_ };
  }
 +#endif
  
  QString NeuralNetTracker::get_posenet_filename() const
- {
-@@ -812,6 +920,149 @@ void NeuralNetDialog::make_resolution_combobox()
-     }
+@@ -813,4 +996,147 @@ void NeuralNetDialog::make_resolution_combobox()
  }
  
 +#ifdef HAVE_WINDOWS_ML
@@ -780,9 +1059,17 @@ index d81b51c..cdd7184 100644
 +
  NeuralNetDialog::NeuralNetDialog() : trans_calib_(1, 2)
  {
-     ui_.setupUi(this);
-@@ -837,6 +1088,27 @@ NeuralNetDialog::NeuralNetDialog() : trans_calib_(1, 2)
-     tie_setting(settings_.posenet_file, ui_.posenetFileDisplay);
+@@ -831,4 +1157,9 @@ NeuralNetDialog::NeuralNetDialog() : trans_calib_(1, 2)
+     tie_setting(settings_.roi_filter_alpha, ui_.roiFilterAlpha);
+     tie_setting(settings_.use_mjpeg, ui_.use_mjpeg);
++#ifdef _WIN32
++    tie_setting(settings_.auto_exposure, ui_.autoExposure);
++#else
++    ui_.autoExposure->hide();
++#endif
+     tie_setting(settings_.roi_zoom, ui_.roiZoom);
+     tie_setting(settings_.num_threads, ui_.threadCount);
+@@ -838,4 +1169,25 @@ NeuralNetDialog::NeuralNetDialog() : trans_calib_(1, 2)
      tie_setting(settings_.internal_filter_enabled, ui_.internal_filter_enabled);
  
 +#ifdef HAVE_WINDOWS_ML
@@ -808,9 +1095,7 @@ index d81b51c..cdd7184 100644
 +
      connect(ui_.buttonBox, SIGNAL(accepted()), this, SLOT(doOK()));
      connect(ui_.buttonBox, SIGNAL(rejected()), this, SLOT(doCancel()));
-     connect(ui_.camera_settings, SIGNAL(clicked()), this, SLOT(camera_settings()));
-@@ -862,6 +1134,9 @@ void NeuralNetDialog::save()
- void NeuralNetDialog::reload()
+@@ -863,4 +1215,7 @@ void NeuralNetDialog::reload()
  {
      settings_.b->reload();
 +#ifdef HAVE_WINDOWS_ML
@@ -818,9 +1103,7 @@ index d81b51c..cdd7184 100644
 +#endif
  }
  
- void NeuralNetDialog::doOK()
-@@ -923,8 +1198,18 @@ void NeuralNetDialog::status_poll()
-     }
+@@ -924,7 +1279,21 @@ void NeuralNetDialog::status_poll()
      else
      {
 +#ifdef HAVE_WINDOWS_ML
@@ -836,14 +1119,17 @@ index d81b51c..cdd7184 100644
          status = tr("%1x%2 @ %3 FPS / Inference: %4 ms").arg(res.width).arg(res.height).arg(int(fps)).arg(inference_time, 0, 'f', 1);
 +#endif
      }
++#ifdef _WIN32
++    if (tracker_ && !tracker_->exposure_status().isEmpty())
++        status += QStringLiteral(" / ") + tracker_->exposure_status();
++#endif
      ui_.resolution_display->setText(status);
  }
 diff --git a/tracker-neuralnet/ftnoir_tracker_neuralnet.h b/tracker-neuralnet/ftnoir_tracker_neuralnet.h
-index 62f5353..f2707df 100644
+index 62f5353..9d71a29 100644
 --- a/tracker-neuralnet/ftnoir_tracker_neuralnet.h
 +++ b/tracker-neuralnet/ftnoir_tracker_neuralnet.h
-@@ -7,10 +7,15 @@
- 
+@@ -8,8 +8,13 @@
  #pragma once
  
 +#include "tracker-neuralnet-config.h"
@@ -857,9 +1143,15 @@ index 62f5353..f2707df 100644
 +#endif
  
  #include "api/plugin-api.hpp"
- #include "compat/timer.hpp"
-@@ -93,6 +98,9 @@ struct Settings : opts
-     value<double> deadzone_hardness{ b, "deadzone-hardness", 1.5 };
+@@ -88,4 +93,7 @@ struct Settings : opts
+     value<double> roi_zoom{ b, "roi-zoom", 1. };
+     value<bool> use_mjpeg{ b, "use-mjpeg", false };
++#ifdef _WIN32
++    value<bool> auto_exposure{ b, "camera-auto-exposure", true };
++#endif
+     value<int> num_threads{ b, "num-threads", 2 };
+     value<int> resolution{ b, "force-resolution", 0 };
+@@ -94,4 +102,7 @@ struct Settings : opts
      value<QString> posenet_file{ b, "posenet-file", "head-pose-0.5-small.onnx" };
      value<bool> internal_filter_enabled{ b, "internal-filter-enabled", true };
 +#ifdef HAVE_WINDOWS_ML
@@ -867,15 +1159,39 @@ index 62f5353..f2707df 100644
 +#endif
      Settings();
  };
- 
-@@ -141,10 +149,16 @@ public:
-     NeuralNetTracker();
+@@ -111,9 +122,9 @@ public:
+     // Stores the image as finest level using ref counting.
+     // Then fills the pyramid levels. Only allocates on successive calls when image size changes.
+-    // Also generates greyscale versions.
++    // Generates greyscale levels on demand.
+     void init(const cv::Mat& image);
+     const cv::Mat& image(int level=0) const { return images_[level]; }
+-    const cv::Mat& greyscale(int level=0) const { return greyscale_[level]; }
+-    const cv::Mat& coarsest_greyscale() const { return greyscale_[depth_-1]; }
++    const cv::Mat& greyscale(int level=0) const;
++    const cv::Mat& coarsest_greyscale() const { return greyscale(depth_-1); }
+     const cv::Mat& coarsest_image() const { return images_[depth_-1]; }
+     int depth() const { return depth_; }
+@@ -121,5 +132,6 @@ public:
+ private:
+     std::array<cv::Mat, static_cast<std::size_t>(max_levels)> images_ = {}; // Image pyramid
+-    std::array<cv::Mat, static_cast<std::size_t>(max_levels)> greyscale_ = {};
++    mutable std::array<cv::Mat, max_levels> greyscale_ = {};
++    mutable std::array<bool, max_levels> greyscale_valid_ = {};
+     int depth_ = 0;
+ };
+@@ -142,8 +154,19 @@ public:
      ~NeuralNetTracker() override;
      module_status start_tracker(QFrame* frame) override;
 +    bool prepare_models(void (*compiling)(void*) = nullptr, void* context = nullptr);
++    using PoseCallback = void (*)(const double*, bool, void*);
++    void set_pose_callback(PoseCallback cb, void* context);
      void data(double* data) override;
      void run() override;
      Affine pose();
++#ifdef _WIN32
++    QString exposure_status() const { return exposure_status_; }
++#endif
 +#ifdef HAVE_WINDOWS_ML
 +    std::tuple<cv::Size, double, double, QString> stats() const;
 +#else
@@ -884,9 +1200,12 @@ index 62f5353..f2707df 100644
 +    static void maybe_load_onnxruntime_dynamically();
  
      QMutex camera_mtx_;
-     std::unique_ptr<video::impl::camera> camera_;
-@@ -153,8 +167,11 @@ private:
-     bool detect();
+@@ -151,9 +174,13 @@ public:
+ 
+ private:
+-    bool detect();
++    std::optional<PoseEstimator::Face> detect();
++    void publish_pose(const Affine* pose);
      bool open_camera();
      void copy_frame(const video::frame& frame, cv::Mat& dest) const;
 -    static void maybe_load_onnxruntime_dynamically();
@@ -898,9 +1217,15 @@ index 62f5353..f2707df 100644
 +#endif
      void draw_gizmos(const std::optional<PoseEstimator::Face>& face, const Affine& pose);
      void update_fps(double dt);
-     // Secretly applies filtering while computing the pose in 3d space.
-@@ -185,6 +202,9 @@ private:
-     double fps_ = 0;
+@@ -177,4 +204,7 @@ private:
+     ImagePyramid pyramid_ = {};
+     CamIntrinsics intrinsics_ = {};
++#ifdef _WIN32
++    QString exposure_status_;
++#endif
+ 
+     std::optional<cv::Rect2f> last_localizer_roi_;
+@@ -186,8 +216,13 @@ private:
      double inference_time_ = 0;
      cv::Size resolution_ = {};
 +#ifdef HAVE_WINDOWS_ML
@@ -909,8 +1234,13 @@ index 62f5353..f2707df 100644
  
      static constexpr double RC = .25;
      int num_threads_ = 1;
-@@ -214,6 +234,14 @@ public:
- private:
+-    bool is_visible_ = true;
++    QMutex callback_mtx_;
++    PoseCallback pose_callback_ = nullptr;
++    void* pose_context_ = nullptr;
+ 
+     QMutex mtx_ = {}; // Protects the pose
+@@ -215,4 +250,12 @@ private:
      void make_fps_combobox();
      void make_resolution_combobox();
 +#ifdef HAVE_WINDOWS_ML
@@ -923,9 +1253,7 @@ index 62f5353..f2707df 100644
 +#endif
  
      Ui::Form ui_;
-     Settings settings_;
-@@ -223,6 +251,11 @@ private:
-     QMutex calibrator_mutex_;
+@@ -224,4 +267,9 @@ private:
      QTimer tracker_status_poll_timer_;
      NeuralNetTracker* tracker_ = nullptr;
 +#ifdef HAVE_WINDOWS_ML
@@ -935,7 +1263,6 @@ index 62f5353..f2707df 100644
 +#endif
  
  private Q_SLOTS:
-     void save() override;
 diff --git a/tracker-neuralnet/model_adapters.cpp b/tracker-neuralnet/model_adapters.cpp
 index d71b993..70ffc95 100644
 --- a/tracker-neuralnet/model_adapters.cpp
@@ -999,20 +1326,17 @@ index a2592df..6bcc98d 100644
  
  // Finds the intensity where x percent of pixels have less intensity than that.
 diff --git a/tracker-neuralnet/neuralnet-trackercontrols.ui b/tracker-neuralnet/neuralnet-trackercontrols.ui
-index cc27062..bbb30d2 100644
+index cc27062..e58bc43 100644
 --- a/tracker-neuralnet/neuralnet-trackercontrols.ui
 +++ b/tracker-neuralnet/neuralnet-trackercontrols.ui
-@@ -10,7 +10,7 @@
-     <x>0</x>
+@@ -11,5 +11,5 @@
      <y>0</y>
      <width>651</width>
 -    <height>432</height>
 +    <height>462</height>
     </rect>
    </property>
-   <property name="windowTitle">
-@@ -286,6 +286,95 @@ Don't roll or change position.</string>
-       <string>Tuning / Debug</string>
+@@ -287,4 +287,93 @@ Don't roll or change position.</string>
       </property>
       <layout class="QVBoxLayout" name="verticalLayout">
 +      <item>
@@ -1106,7 +1430,21 @@ index cc27062..bbb30d2 100644
 +      </item>
        <item>
         <layout class="QHBoxLayout" name="horizontalLayout_3">
-         <item>
+@@ -672,4 +761,14 @@ Don't roll or change position.</string>
+          <number>2</number>
+         </property>
++        <item row="5" column="0" colspan="2">
++         <widget class="QCheckBox" name="autoExposure">
++          <property name="text">
++           <string>Camera auto exposure</string>
++          </property>
++          <property name="toolTip">
++           <string>Let the camera adjust exposure for the lighting. In very low light this may reduce FPS or increase motion blur. Uncheck to leave the camera's settings unchanged. Takes effect on the next tracker start.</string>
++          </property>
++         </widget>
++        </item>
+         <item row="4" column="1">
+          <widget class="QComboBox" name="cameraFPS">
 diff --git a/tracker-neuralnet/preview.cpp b/tracker-neuralnet/preview.cpp
 index 1620d05..b7e7680 100644
 --- a/tracker-neuralnet/preview.cpp
@@ -1873,6 +2211,154 @@ index 0000000..0ab32ff
 +
 +} // namespace neuralnet_tracker_ns::winml
 +#endif
+diff --git a/cv/video-widget.cpp b/cv/video-widget.cpp
+index c97f74c..e16496b 100644
+--- a/cv/video-widget.cpp
++++ b/cv/video-widget.cpp
+@@ -4,9 +4,6 @@
+ 
+ void cv_video_widget::update_image(const cv::Mat& frame)
+ {
+-    if (fresh())
+-        return;
+-
+     auto [ W, H ] = preview_size();
+ 
+     if (W < 1 || H < 1 || frame.rows < 1 || frame.cols < 1)
+diff --git a/video-opencv/impl-camera.cpp b/video-opencv/impl-camera.cpp
+index 9a9c583..b5e763c 100644
+--- a/video-opencv/impl-camera.cpp
++++ b/video-opencv/impl-camera.cpp
+@@ -95,5 +95,5 @@ bool cam::start(info& args)
+     cap.emplace(idx, video_capture_backend);
+ 
+-#if !defined _WIN32 && !defined __APPLE__
++#ifndef __APPLE__
+     if (args.use_mjpeg)
+         cap->set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
+@@ -108,9 +108,13 @@ bool cam::start(info& args)
+         cap->set(cv::CAP_PROP_FPS, args.fps);
+ 
+-#if defined _WIN32 || defined __APPLE__
++#ifdef __APPLE__
+     if (args.use_mjpeg)
+         cap->set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
+ #endif
+ 
++#ifdef _WIN32
++    cap->set(cv::CAP_PROP_BUFFERSIZE, 1);
++#endif
++
+ #ifdef __linux__
+     force_v4l2_fps(idx, args.fps);
+@@ -120,4 +124,11 @@ bool cam::start(info& args)
+         goto fail;
+ 
++#ifdef _WIN32
++    // DirectShow uses 1 to request driver-controlled exposure. Leave the
++    // device settings alone when the tracker is not managing exposure.
++    if (args.auto_exposure)
++        args.auto_exposure_applied = cap->set(cv::CAP_PROP_AUTO_EXPOSURE, 1);
++#endif
++
+     if (!get_frame_())
+         goto fail;
+@@ -135,5 +146,12 @@ bool cam::get_frame_()
+         return false;
+ 
+-    for (unsigned i = 0; i < 10; i++)
++#ifdef _WIN32
++    constexpr unsigned attempts = 40;
++    constexpr int retry_ms = 5;
++#else
++    constexpr unsigned attempts = 10;
++    constexpr int retry_ms = 50;
++#endif
++    for (unsigned i = 0; i < attempts; i++)
+     {
+         if (cap->read(mat))
+@@ -150,5 +168,5 @@ bool cam::get_frame_()
+             return true;
+         }
+-        portable::sleep(50);
++        portable::sleep(retry_ms);
+     }
+ 
+diff --git a/video/camera.hpp b/video/camera.hpp
+index 6181dbf..f656cf4 100644
+--- a/video/camera.hpp
++++ b/video/camera.hpp
+@@ -57,4 +57,6 @@ struct OTR_VIDEO_EXPORT camera
+         bool use_mjpeg = false;
+         int num_channels = channels_bgr;
++        bool auto_exposure = false;
++        bool auto_exposure_applied = false;
+     };
+ 
+diff --git a/video/video-widget.cpp b/video/video-widget.cpp
+index 3018a3c..002d0fb 100644
+--- a/video/video-widget.cpp
++++ b/video/video-widget.cpp
+@@ -22,15 +22,10 @@ video_widget::video_widget(QWidget* parent) : QWidget(parent)
+     else
+         setFixedSize(320, 240);
+     init_image_nolock();
+-    connect(&timer, &QTimer::timeout, this, &video_widget::draw_image, Qt::DirectConnection);
+-    timer.start(15);
+ }
+ 
+ void video_widget::update_image(const QImage& img)
+ {
+-    if (fresh())
+-        return;
+-
+     set_image(img.constBits(), img.width(), img.height(),
+               img.bytesPerLine(), img.format());
+     set_fresh(true);
+@@ -57,14 +52,13 @@ void video_widget::paintEvent(QPaintEvent*)
+ 
+ void video_widget::draw_image()
+ {
+-    if (!fresh())
++    if (!fresh_.exchange(false, std::memory_order_acq_rel))
+         return;
+ 
+     if (!check_is_visible())
+         return;
+ 
+     repaint();
+-    set_fresh(false);
+ }
+ 
+ void video_widget::resizeEvent(QResizeEvent*)
+@@ -86,5 +80,6 @@ bool video_widget::fresh() const
+ 
+ void video_widget::set_fresh(bool x)
+ {
+-    fresh_.store(x, std::memory_order_release);
++    if (!fresh_.exchange(x, std::memory_order_acq_rel) && x)
++        QMetaObject::invokeMethod(this, &video_widget::draw_image, Qt::QueuedConnection);
+ }
+diff --git a/video/video-widget.hpp b/video/video-widget.hpp
+index d70ee44..b2b83dd 100644
+--- a/video/video-widget.hpp
++++ b/video/video-widget.hpp
+@@ -16,7 +16,6 @@
+ 
+ #include <QWidget>
+ #include <QImage>
+-#include <QTimer>
+ 
+ #include <QRecursiveMutex>
+ 
+@@ -40,7 +39,6 @@ protected:
+ 
+ private:
+     void init_image_nolock();
+-    QTimer timer;
+ 
+     std::atomic<QSize> size_ = QSize(320, 240);
+     std::atomic<bool> fresh_ { false };
 diff --git a/tracker-neuralnet/winml_ep_manager.h b/tracker-neuralnet/winml_ep_manager.h
 new file mode 100644
 index 0000000..3263447

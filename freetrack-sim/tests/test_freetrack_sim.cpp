@@ -117,43 +117,48 @@ void markerModes()
     CHECK(engine.score.hits==2); // A sweep past the marker but above it.
 
     engine.marker.mode=MarkerMode::Lock;
-    engine.marker.diameter=15; // Large visual marker does not widen the lock zone.
     engine.dwell=true;         // Calibration dwell does not apply to Lock.
     engine.reset(Drill::Moving,0);
     engine.update(left,.05,true);
     engine.update(right,.10,true);
-    const auto corner=cameraFor({1.9,1.9,0,0,0,0});
-    engine.update(corner,.15,true);
-    engine.update(corner,1,true);
-    CHECK(engine.score.attempts==0 && engine.aimed);
-    engine.trigger(corner,1);
-    CHECK(engine.confirmingLock() && engine.score.hits==0);
-    engine.update(corner,1.25,true);
-    CHECK(closeEnough(engine.progress,.5) && engine.score.hits==0);
-    engine.trigger(corner,1.25); // A second press does not restart the timer.
-    engine.update(corner,1.499,true);
-    CHECK(engine.confirmingLock() && engine.score.hits==0);
-    engine.update(corner,1.5,true);
-    CHECK(engine.score.hits==1); // Diagonal > 2°, but inside a rectangle.
-    CHECK(!engine.confirmingLock() && engine.progress==0 && engine.score.acquireMs==500);
-    engine.trigger(cameraFor({2.1,0,0,0,0,0}),1.6);
-    engine.trigger(cameraFor({0,-2.1,0,0,0,0}),1.7);
-    engine.trigger(cameraFor({180,0,0,0,0,0}),1.8);
-    CHECK(engine.score.hits==1 && engine.score.attempts==4);
+    CHECK(engine.score.attempts==0);
+    // At 8 units, the square's half-width is about .279 and the disk radius .140.
+    const Camera edge{{.38f,0,0},{}}, corner{{.37f,.37f,0},{}}, outside{{.40f,.40f,0},{}};
+    engine.trigger(edge,1);
+    CHECK(engine.score.hits==1 && !engine.lockWindowOpen() && engine.score.acquireMs==0);
+    engine.trigger(corner,1.1);
+    CHECK(engine.score.hits==2);
+    engine.trigger(outside,2);
+    CHECK(engine.lockWindowOpen() && engine.score.attempts==2);
+    engine.update(outside,2.25,true);
+    CHECK(closeEnough(engine.progress,.5));
+    engine.trigger(outside,2.25); // Do not restart an open window.
+    engine.update(outside,2.499,true);
+    CHECK(engine.lockWindowOpen() && engine.score.attempts==2);
+    engine.update(outside,2.5,true);
+    CHECK(!engine.lockWindowOpen() && engine.score.attempts==3 && engine.score.acquireMs==500);
+
+    engine.trigger(left,3);
+    engine.update(right,3.1,true); // Sweeps entirely across between samples.
+    CHECK(engine.score.hits==3 && engine.score.acquireMs>0 && engine.score.acquireMs<100 && !engine.aimed);
+    engine.trigger(left,4);
+    engine.update(left,4.49,true);
+    engine.update(center,4.55,true); // First overlap occurs after expiry.
+    CHECK(engine.score.hits==3 && engine.score.attempts==5);
     engine.marker.lockMs=1000;
-    engine.trigger(center,2);
-    engine.update(center,2.5,true);
-    CHECK(engine.confirmingLock() && closeEnough(engine.progress,.5));
-    engine.update(left,2.75,true);
-    engine.update(center,3,true);
-    CHECK(!engine.confirmingLock() && engine.score.hits==1 && engine.score.attempts==5);
-    engine.trigger(center,4);
-    engine.update(center,4.5,false);
-    engine.update(center,5,true);
-    CHECK(!engine.confirmingLock() && engine.score.attempts==5);
+    engine.trigger(left,5);
+    engine.update(left,5.75,true);
+    engine.update(edge,5.9,true);
+    CHECK(engine.score.hits==4 && !engine.lockWindowOpen());
+    engine.trigger(left,6);
+    engine.update(center,6.5,false);
+    engine.update(center,6.6,true);
+    CHECK(!engine.lockWindowOpen() && engine.score.attempts==6);
     engine.marker.lockMs=0;
-    engine.trigger(center,6);
-    CHECK(!engine.confirmingLock() && engine.score.hits==2);
+    engine.trigger(cameraFor({180,0,0,0,0,0}),7);
+    CHECK(!engine.lockWindowOpen() && engine.score.hits==4 && engine.score.attempts==7);
+    engine.trigger(edge,7.1);
+    CHECK(engine.score.hits==5);
 
     engine.marker.yaw=30;
     engine.marker.yawPeriod=4;

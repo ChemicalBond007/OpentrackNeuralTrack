@@ -17,9 +17,9 @@ Use **Space** or click in the main scene to confirm alignment in the fixed grid 
 Select **Moving marker** to practice one of two flight-sim interactions:
 
 - **IR:** Sweep the reticle across the marker to score an acquisition. No press or dwell is required. Hold on it and it counts only once until you leave and re-enter.
-- **Lock:** Put the marker's center in the **4° × 4°** box (±2° in each screen axis) and press **Space** or click once. Keep the marker in the box until the progress ring completes. Leaving the box early fails the attempt. **Lock confirmation** defaults to **500 ms** and is adjustable from **0 to 5000 ms**. Set it to zero for instant confirmation.
+- **Lock:** Press **Space** or click once to open the **Lock window**. Any part of the marker touching or crossing the **4° × 4°** box during that window counts immediately, even if its center stays outside. If nothing overlaps before the window expires, the attempt misses. The window defaults to **500 ms** and is adjustable from **0 to 5000 ms**. At zero, only overlap at the instant you press counts.
 
-Adjust the yaw and pitch travel, the duration of each motion cycle, and the visual marker diameter. Set both travel values to zero for a stationary marker. Changing a marker setting restarts the drill. Marker diameter changes IR overlap, but does not change the Lock box.
+Adjust the yaw and pitch travel, the duration of each motion cycle, and the marker diameter. Set both travel values to zero for a stationary marker. Changing the motion or diameter restarts the drill. Diameter changes overlap in both modes, but the Lock box remains 4° × 4°.
 
 The pose table shows degrees and millimeters, plus one-second mapped-pose RMS deviation and peak-to-peak spread. Hold still to measure jitter; intentional movement also contributes. The graph shows the last five seconds, and the status rate comes from publisher frame counts, not render rate.
 

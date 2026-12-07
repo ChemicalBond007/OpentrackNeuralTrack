@@ -40,7 +40,7 @@ public:
     const std::vector<Target>& targets() const { return targets_; }
     bool moving() const { return mode == Drill::Moving; }
     void clearSweep() { previousMarker.reset(); }
-    bool confirmingLock() const { return lockStarted.has_value(); }
+    bool lockWindowOpen() const { return lockStarted.has_value(); }
     void cancelLock();
     MarkerSettings marker;
     std::optional<size_t> aimed;
@@ -51,14 +51,16 @@ public:
     bool lastHit = false;
 private:
     void spawn(double now);
-    void evaluate(const Camera& camera);
-    void record(double now);
+    void evaluate(const Camera& camera, QVector3D lockPoint);
+    void record(double now, bool hit);
     Drill mode = Drill::Calibration;
     std::vector<Target> targets_;
     std::mt19937 random{std::random_device{}()};
     std::optional<size_t> holding, latched;
     std::optional<QPointF> previousMarker;
     std::optional<double> lockStarted;
+    QVector3D previousLockPoint;
+    double previousLockTime = 0;
     double motionTime = 0;
     double since = 0, start = 0, last = 0, currentError = 0, peak = 0;
     QVector3D approach;

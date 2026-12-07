@@ -4,7 +4,6 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
-#include <QElapsedTimer>
 #include <QLabel>
 #include <QPushButton>
 #include <QSpinBox>
@@ -147,18 +146,33 @@ int main(int argc,char** argv)
     CHECK(lockTime->isVisible() && lockTime->value()==500);
     CHECK(QTest::qWaitFor([&]{return score->text().startsWith("Locks 0 / 0");},2000));
     CHECK(!scene->grabFramebuffer().isNull());
-    QElapsedTimer lockClock;
-    lockClock.start();
     QTest::mouseClick(scene,Qt::LeftButton,Qt::NoModifier,middle);
     CHECK(QTest::qWaitFor([&]{return score->text().startsWith("Locks 1 / 1");},2000));
-    CHECK(lockClock.elapsed()>=500);
-    lockTime->setValue(5000);
-    QTest::mouseClick(scene,Qt::LeftButton,Qt::NoModifier,middle);
-    CHECK(QTest::qWaitFor([&]{return score->text().contains("Confirming");},2000));
-    QApplication::sendEvent(scene,&down);
-    QApplication::sendEvent(scene,&drag);
+    CHECK(score->text().contains("·  0 ms"));
+
+    auto dragBy=[&](QPoint delta) {
+        QMouseEvent move(QEvent::MouseMove,middle+delta,middle,Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease,middle+delta,middle,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(scene,&down);
+        QApplication::sendEvent(scene,&move);
+        QApplication::sendEvent(scene,&release);
+    };
+    dragBy({60,20});
     CHECK(QTest::qWaitFor([&]{return scene->camera.forward().x()>.15;},2000));
+    lockTime->setValue(300);
+    QTest::mouseClick(scene,Qt::LeftButton,Qt::NoModifier,middle);
     CHECK(QTest::qWaitFor([&]{return score->text().startsWith("Locks 1 / 2");},2000));
+    CHECK(score->text().contains("·  300 ms"));
+
+    lockTime->setValue(1500);
+    scene->setFocus();
+    QTest::keyClick(scene,Qt::Key_Space);
+    CHECK(QTest::qWaitFor([&]{return score->text().contains("Lock window open");},1000));
+    dragBy({-120,0}); // Both endpoints miss, and the 4° pitch keeps the center outside the box.
+    CHECK(QTest::qWaitFor([&]{
+        return scene->camera.forward().x()<-.15 && score->text().startsWith("Locks 2 / 3");
+    },1000));
+    CHECK(!score->text().contains("Lock window open"));
     window.close();
     std::cout<<"Desktop OpenGL, tracker axes, reconnect, views, and IR and Lock controls passed\n";
 }

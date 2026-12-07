@@ -23,7 +23,6 @@ $UcrtBin = (Resolve-Path -LiteralPath $UcrtBin).Path
 $ucrt = Split-Path -Parent $UcrtBin
 $name = 'NeuralTrack-UDP-Windows-x64'
 $zipPath = Join-Path $OutputDirectory "$name.zip"
-if (Test-Path -LiteralPath $zipPath) { throw "Choose an output directory without $name.zip: $zipPath" }
 
 & (Join-Path $PSScriptRoot 'build-opentrack.ps1') -UcrtBin $UcrtBin -WindowsMLDir $WindowsMLDir `
     -Parallel $Parallel -PortableBuild
@@ -33,12 +32,17 @@ $stage = Join-Path $scratch $name
 New-Item -ItemType Directory -Force $stage, "$stage\modules", "$stage\platforms", "$stage\ini", "$stage\licenses" | Out-Null
 try {
     $env:PATH = "$UcrtBin;$env:PATH"
+    $windres = Join-Path $UcrtBin 'windres.exe'
+    $resObj = Join-Path $scratch 'sender.res.o'
+    & $windres --include-dir $PSScriptRoot (Join-Path $PSScriptRoot 'sender.rc') -O coff -o $resObj
+    if ($LASTEXITCODE -ne 0) { throw 'Sender resource build failed.' }
+
     $gcc = Join-Path $UcrtBin 'g++.exe'
     $qt = Join-Path $ucrt 'include\qt6'
     & $gcc -std=c++20 -O2 -Wall -Wextra -Werror -mwindows `
-        "-I$source" "-I$qt" "-I$qt/QtCore" "-I$qt/QtGui" "-I$qt/QtWidgets" "-I$qt/QtNetwork" `
-        (Join-Path $PSScriptRoot 'sender.cpp') "-L$build/api" `
-        -lopentrack-api -lQt6Widgets -lQt6Gui -lQt6Network -lQt6Core -o "$stage\NeuralTrack-UDP.exe"
+        "-I$source" "-I$build" "-I$qt" "-I$qt/QtCore" "-I$qt/QtGui" "-I$qt/QtWidgets" "-I$qt/QtNetwork" `
+        (Join-Path $PSScriptRoot 'sender.cpp') $resObj "-L$build/api" "-L$build/compat" `
+        -lopentrack-api -lopentrack-compat -lws2_32 -lQt6Widgets -lQt6Gui -lQt6Network -lQt6Core -o "$stage\NeuralTrack-UDP.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Sender build failed.' }
 
     foreach ($file in @('opentrack-winml-compile.exe', 'onnxruntime.dll', 'Microsoft.Windows.AI.MachineLearning.dll',
@@ -49,7 +53,9 @@ try {
     Copy-Item -LiteralPath "$install\modules\models" -Destination "$stage\modules" -Recurse
     @(
         '[neuralnet-tracker]',
-        'force-resolution=6',
+        'force-resolution=5',
+        'force-fps=1',
+        'camera-auto-exposure=true',
         'internal-filter-enabled=false'
     ) | Set-Content -LiteralPath "$stage\ini\default.ini" -Encoding ASCII
 
@@ -95,7 +101,11 @@ try {
     New-Item -ItemType Directory -Force $OutputDirectory | Out-Null
     $zip = Join-Path $scratch "$name.zip"
     Compress-Archive -LiteralPath $stage -DestinationPath $zip
-    Move-Item -LiteralPath $zip -Destination $zipPath -ErrorAction Stop
+    if ([IO.File]::Exists($zipPath)) {
+        [IO.File]::Replace($zip, $zipPath, [NullString]::Value)
+    } else {
+        [IO.File]::Move($zip, $zipPath)
+    }
     Write-Output "Portable ZIP: $zipPath"
 } finally {
     if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }

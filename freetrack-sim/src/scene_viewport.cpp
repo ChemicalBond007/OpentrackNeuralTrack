@@ -204,8 +204,8 @@ void SceneViewport::paintGL()
     p.setPen(QColor("#a6c4d1"));
     const bool boxLock=aim.moving() && aim.marker.mode==MarkerMode::Lock;
     p.drawText(18,28,view==1 ? "HEAD POSE   /   DRAG TO ORBIT" :
-        boxLock ? (aim.confirmingLock() ? "LOCK   /   KEEP MARKER INSIDE THE BOX" :
-                                         "LOCK   /   SPACE OR CLICK INSIDE 4° × 4°") :
+        boxLock ? (aim.lockWindowOpen() ? "LOCK WINDOW OPEN   /   SWEEP ACROSS MARKER" :
+                                         "LOCK   /   SPACE OR CLICK TO OPEN WINDOW") :
         aim.moving() ? "IR   /   SWEEP ACROSS THE MARKER" : "HEAD AIM   /   ALIGN THE RETICLE");
     if (view==2) {
         p.drawRect(inset);
@@ -260,7 +260,7 @@ void SceneViewport::paintGL()
                    !live ? "Waiting for OpenTrack • Select Mouse to try the scene" :
                    QString("%1   %2° error   ·   %3 ms").arg(aim.lastHit ?
                        (boxLock ? "Locked" : aim.moving() ? "Acquired" : "Aligned") :
-                       (boxLock ? "Outside lock box" : "Miss"))
+                       (boxLock ? "No overlap" : "Miss"))
                        .arg(aim.score.error,0,'f',2).arg(aim.score.acquireMs));
     }
 }
