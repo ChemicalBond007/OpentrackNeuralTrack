@@ -5,7 +5,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $UcrtBin = (Resolve-Path -LiteralPath $UcrtBin).Path
-$root = Split-Path -Parent $PSScriptRoot
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $output = if ($OutputDirectory) {
     $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 } else {

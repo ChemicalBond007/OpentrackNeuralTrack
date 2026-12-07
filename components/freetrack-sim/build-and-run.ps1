@@ -5,7 +5,7 @@ param(
     [switch]$Run
 )
 
-$root = Split-Path -Parent $PSScriptRoot
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $build = Join-Path $root '.cache\freetrack-sim'
 $env:TEMP = Join-Path $root '.cache\tmp'
 $env:TMP = $env:TEMP

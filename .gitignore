@@ -1,10 +1,11 @@
 /.cache/
+/.vscode
 /dist/
 /tools/
 /deps/
 /external/
 /models/
-/prototype/.venv/
-/prototype/.npu_cache/
+/components/prototype/.venv/
+/components/prototype/.npu_cache/
 __pycache__/
 *.compiled.onnx

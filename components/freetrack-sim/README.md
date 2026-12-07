@@ -2,7 +2,7 @@
 
 A Windows head-tracking test scene for OpenTrack's **freetrack 2.0 Enhanced** output. The scene requires OpenGL 3.3 Core.
 
-**Double-click `dist\FreeTrack-Studio-Windows-x64\FreeTrack-Studio.exe`** to launch. No PowerShell or MSYS2 setup is needed to run the packaged app. Keep the DLLs, `platforms` folder, and `qt.conf` next to the executable. If you move it, move the whole folder.
+**Double-click `dist\FreeTrack-Studio-Setup-Windows-x64.exe`** to install on an AMD64 (Intel or AMD x64) Windows PC. Then open **FreeTrack Studio** from the Start menu. No administrator access, PowerShell, or MSYS2 setup is needed. To remove the app, use **Installed apps** in Windows Settings.
 
 ## Controls
 
@@ -32,8 +32,8 @@ The optional DLL modes use the registry paths set by OpenTrack and are intended 
 Packaging uses the same MSYS2 UCRT64 CMake, Ninja, GCC and Qt 6 Base packages as the native OpenTrack build. From the repository root:
 
 ```powershell
-.\freetrack-sim\package.ps1
-.\freetrack-sim\build-and-run.ps1 -Test
+.\components\freetrack-sim\build-installer.ps1
+.\components\freetrack-sim\build-and-run.ps1 -Test
 ```
 
-Pass `-UcrtBin` if MSYS2 is installed elsewhere. If the previous simulator is still running, close it before overwriting the default package, or pass `-OutputDirectory` to build into a separate folder. On an interactive Windows desktop with Qt 6 Test installed, add `-DesktopTest` to check rendering, controls and reconnection against an isolated test stream. The test opens a window briefly.
+Building the installer also requires NSIS with `amd64-unicode` support (for example, MSYS2's `mingw-w64-ucrt-x86_64-nsis`). Pass `-UcrtBin` if MSYS2 is installed elsewhere, or `-MakeNsis` to point to a different compiler. `package.ps1` can still build a portable folder for local testing. On an interactive Windows desktop with Qt 6 Test installed, add `-DesktopTest` to check rendering, controls and reconnection against an isolated test stream. The test opens a window briefly.

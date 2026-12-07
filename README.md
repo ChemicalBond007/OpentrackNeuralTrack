@@ -1,56 +1,70 @@
-# OpenTrack Windows ML NPU tracker
+# OpenTrack NeuralTrack
 
-This workspace keeps the Python prototype and native OpenTrack changes separate from the upstream repositories and stock ONNX files. The native tracker leaves face localization on CPU and tries a certified NPU only for pose estimation. Existing profiles default to **Auto (Prefer NPU)**; **CPU** bypasses NPU discovery on Start.
+Windows ML NPU acceleration for OpenTrack's NeuralNet head tracker, along with a Python validation prototype, a standalone UDP sender, and a 3D FreeTrack test viewer.
 
-## Upstream inputs
+The tracker keeps face localization on CPU and offloads pose estimation to a certified Windows ML NPU when available. Existing profiles default to **Auto (Prefer NPU)**; selecting **CPU** bypasses NPU discovery and compilation on Start.
 
-- OpenTrack: `opentrack/opentrack` at `d01c3a2ea356ddde44b100014b7cc4df36b856df` in `external/opentrack`.
-- Training reference: `opentrack/neuralnet-tracker-traincode` at `06d7be1622e950aa8781c9d26be1b17f97861732` in `external/neuralnet-tracker-traincode`. Its `aflw2kmini.h5` is read-only benchmark data.
-- Stock assets: copy `external/opentrack/tracker-neuralnet/models/*.onnx` to `models/`. Do not quantize or replace them.
-- Native dependency: [Microsoft.Windows.AI.MachineLearning 2.5.96](https://www.nuget.org/packages/Microsoft.Windows.AI.MachineLearning/2.5.96) extracted to `deps/winml` (the versioned folder name also works).
+## Repository layout
 
-Keep downloads, Python 3.12, the venv, and build output in this workspace on `D:`. Set `TEMP` and `TMP` to `.cache/tmp` and `PIP_CACHE_DIR` to `.cache/pip` for setup and runs. Windows manages its own App SDK and certified EP MSIX registrations.
+| Path | Role |
+| --- | --- |
+| `components/native/` | Native OpenTrack Windows ML patch, build/package scripts, Windows installer, and standalone UDP sender (`NeuralTrack-UDP.exe`). |
+| `components/prototype/` | Python Windows ML EP worker, hardware-delegation & accuracy validator, live webcam prototype, and unit tests. |
+| `components/freetrack-sim/` | **FreeTrack Studio**, a standalone Windows OpenGL 3.3 head-tracking viewer and aim drill app for testing OpenTrack's FreeTrack 2.0 Enhanced output. |
+| `docs/` | Architecture, build & packaging guide, and verification benchmarks. |
 
-## FreeTrack simulator
+Local workspace directories (git-ignored, kept on `D:`):
 
-For a separate Windows viewer that tests OpenTrack's FreeTrack output in a 3D scene, see the [FreeTrack simulator](freetrack-sim/README.md).
+- `external/` — Pinned upstream checkouts (`opentrack`, `neuralnet-tracker-traincode`).
+- `models/` — Unmodified stock ONNX models copied from upstream OpenTrack.
+- `deps/` — Extracted `Microsoft.Windows.AI.MachineLearning` NuGet package.
+- `tools/python312/` — Local x64 Python 3.12 runtime backing `components/prototype/.venv/`.
+- `dist/` — Built portable ZIPs and Windows installers (each target overwrites its own path in place).
+- `.cache/` — Build trees, temporary files, and package caches.
 
-## Prototype
+## Quick start
 
-Use unpackaged x64 Python 3.12 and create `prototype/.venv`. Install `wasdk-Microsoft.Windows.AI.MachineLearning[all]`, `wasdk-Microsoft.Windows.ApplicationModel.DynamicDependency.Bootstrap`, `onnxruntime-windowsml`, `opencv-python`, `numpy`, `scipy`, `onnx`, and `h5py` there. The Python Windows ML projection needs the matching Windows App SDK Runtime.
+### Integrated OpenTrack (recommended)
 
-```powershell
-& .\prototype\.venv\Scripts\python.exe .\prototype\winml_ep_worker.py --help
-& .\prototype\.venv\Scripts\python.exe .\prototype\npu_validate.py --help
-& .\prototype\.venv\Scripts\python.exe .\prototype\live_npu_tracker.py --help
-```
+- **Windows installer:** Run `dist\OpenTrack-NeuralTrack-Setup-Windows-x64.exe` (built with `components/native/package-opentrack-installer.ps1`).
+- **Portable ZIP:** Build with `.\components\native\package-opentrack.ps1`, extract `dist\OpenTrack-NeuralTrack-Windows-x64.zip`, and run `opentrack.exe`. Select **NeuralNet Tracker** as the input.
 
-To collect cold-compile results and keep a separate CPU reference:
+See [components/native/OPENTRACK.md](components/native/OPENTRACK.md) for usage and profile migration.
 
-```powershell
-& .\prototype\.venv\Scripts\python.exe .\prototype\winml_ep_worker.py --providers VitisAIExecutionProvider
-& .\prototype\.venv\Scripts\python.exe .\prototype\npu_validate.py --cold
-& .\prototype\.venv\Scripts\python.exe .\prototype\live_npu_tracker.py --provider cpu
-```
+### Standalone UDP sender
 
-The validator returns a nonzero exit code if it cannot verify at least 70% of original convolution MACs in a hardware partition or meet any accuracy gate. It checks ORT assignment and profiling against the compiled graph and, for fused VitisAI graphs, the embedded hardware partition manifest. It leaves compiler logs and ORT profiles in `prototype/.npu_cache`. The live prototype defaults to attempting the NPU and falling back to CPU; `--provider VitisAIExecutionProvider` requests the NPU strictly.
+Build with `.\components\native\package-sender.ps1`, extract `dist\NeuralTrack-UDP-Windows-x64.zip`, and launch `NeuralTrack-UDP.exe`. Point OpenTrack's **UDP over network** input to port **4242**.
 
-VitisAI `2.1000.81.0` can pass a truncated `WindowsApps` path to Peano when a standard Windows user cannot resolve its DLL's short path. The prototype and native tracker register the DLL through a user-owned NTFS junction when needed. The junction is reused or updated when the package path changes. No administrator privileges, Developer Mode, DLL copies, `WindowsApps` changes, or edits to the stock models are needed.
+See [components/native/SENDER.md](components/native/SENDER.md) for details.
 
-## Native build
+### FreeTrack Studio
 
-For a standalone sender, run `.\native\package-sender.ps1` and extract `dist\NeuralTrack-UDP-Windows-x64.zip`. Launch `NeuralTrack-UDP.exe`, choose your camera and compute device in **Tracker settings**, then click **Start**. The sender does not require Python or an OpenTrack installation. To receive and filter the poses in OpenTrack, select **UDP over network**, port **4242**, and use your existing Accela profile. See the [sender guide](native/SENDER.md).
-
-Install the UCRT64 builds of CMake, Ninja, Qt 6 Base, Qt 6 Tools, Qt 6 Declarative, and OpenCV into the existing MSYS2 tree. Qt 6 Declarative supplies `Qt6Qml.dll` for the Qt translation tools. The build script compiles the existing translation files without updating their sources. With the pinned OpenTrack checkout and NuGet package in place:
+Double-click `dist\FreeTrack-Studio-Setup-Windows-x64.exe` to install, or build and test from source:
 
 ```powershell
-.\native\build-opentrack.ps1
-$env:PATH = "D:\msys64\ucrt64\bin;$env:PATH"
-& .\external\opentrack\build\install\opentrack.exe
+.\components\freetrack-sim\build-and-run.ps1 -Test
+.\components\freetrack-sim\build-installer.ps1
 ```
 
-In **NeuralNet Tracker → Tuning / Debug**, use **Prepare NPU** if the catalog needs to acquire a certified provider. Preparation does not block the dialog. Device selection applies on the next Start. The status line reports the pose backend; the localizer remains on CPU. Compiled models are stored in `npu-cache` next to `opentrack.exe` when writable. Set `OPENTRACK_NPU_CACHE_DIR` to override that location.
+See [components/freetrack-sim/README.md](components/freetrack-sim/README.md).
 
-First Start on an uncached model can take several minutes. OpenTrack launches `opentrack-winml-compile.exe` for AOT compilation so a vendor compiler failure cannot terminate the tracker. If VitisAI cannot produce a usable artifact, pose estimation falls back to CPU. Failures are remembered in a `.failed` file beside the corresponding cache entry for 24 hours, including across restarts. A changed model, device selection, EP version, driver, ORT version, or bridge mode gets a new cache key. Set `OPENTRACK_NPU_RETRY_COMPILE=1` before launching OpenTrack to retry a failed compile immediately.
+### Python prototype & validator
 
-On the tested AMD system, all four stock pose models compiled and ran on VitisAI. Both 0.5 models passed the validator; both 0.2 models exceeded the 1.5° maximum rotation-error limit. For 0.5-small, the NPU reduced paced process CPU usage from 54.9% to 19.6% of one logical core, but increased mean inference latency from 2.33 ms (two CPU threads) to 5.65 ms. See [verification and measurements](docs/BENCHMARKS.md) for the full results.
+```powershell
+& .\components\prototype\.venv\Scripts\python.exe .\components\prototype\winml_ep_worker.py --providers VitisAIExecutionProvider
+& .\components\prototype\.venv\Scripts\python.exe .\components\prototype\npu_validate.py --cold
+& .\components\prototype\.venv\Scripts\python.exe .\components\prototype\live_npu_tracker.py --provider cpu
+```
+
+See [components/prototype/README.md](components/prototype/README.md).
+
+## Documentation
+
+- [Documentation index](docs/README.md)
+- [Architecture & NPU pipeline](docs/ARCHITECTURE.md)
+- [Build, test & packaging guide](docs/BUILD.md)
+- [Verification & benchmarks](docs/BENCHMARKS.md)
+
+## Summary of measured results
+
+On the tested AMD Ryzen AI system (VitisAI `2.1000.81.0`, driver `32.0.20102.3930`), all four stock pose models compiled and ran on the NPU with 100% of source Conv MACs verified in the hardware partition. Both 0.5 models passed all accuracy gates; both 0.2 models exceeded the 1.5° maximum rotation-error limit. For `head-pose-0.5-small.onnx`, NPU execution reduced paced 60 Hz process CPU usage from 54.9% to 19.6% of one logical core, with mean inference latency moving from 2.33 ms (2 CPU threads) to 5.65 ms. Full numbers are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).

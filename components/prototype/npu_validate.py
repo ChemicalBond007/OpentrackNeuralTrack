@@ -23,7 +23,7 @@ from live_npu_tracker import Rect2f, normalize_brightness
 from winml_ep_worker import resolve_accessible_ep_library
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+ROOT = HERE.parent.parent
 CACHE = HERE / ".npu_cache"
 AMD = "VitisAIExecutionProvider"
 CPU = "CPUExecutionProvider"

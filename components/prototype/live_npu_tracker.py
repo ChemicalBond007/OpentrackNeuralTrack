@@ -38,7 +38,7 @@ else:
     _CV2_IMPORT_ERROR = None
 
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parent / ".npu_cache"
 
 # OpenTrack Axis enum indices (api/plugin-api.hpp)
@@ -1311,7 +1311,7 @@ def create_pose_ort_session(
     cache_dir: Path,
     provider: str | None = None,
 ) -> tuple[Any, str]:
-    """Create the PoseEstimator ORT session via `prototype/npu_validate.py`."""
+    """Create the PoseEstimator ORT session via `components/prototype/npu_validate.py`."""
     pose_model = Path(pose_model).resolve()
     cache_dir = Path(cache_dir).resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -1332,12 +1332,12 @@ def create_pose_ort_session(
             )
             return (sess, "CPUExecutionProvider")
         raise RuntimeError(
-            f"Could not import prototype/npu_validate.py required for NPU session creation: {exc}"
+            f"Could not import components/prototype/npu_validate.py required for NPU session creation: {exc}"
         ) from exc
 
     fn = getattr(npu_validate, "create_pose_session", None)
     if fn is None:
-        raise RuntimeError("prototype/npu_validate.py does not export `create_pose_session`")
+        raise RuntimeError("components/prototype/npu_validate.py does not export `create_pose_session`")
 
     sig = inspect.signature(fn)
     params = list(sig.parameters.values())

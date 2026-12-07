@@ -22,6 +22,26 @@ index 21284a0..3f28e79 100644
      add_custom_command(OUTPUT "${stamp}"
                         COMMAND "${lupdate-binary}"
                         -I "${CMAKE_SOURCE_DIR}"
+diff --git a/opentrack/main-window.cpp b/opentrack/main-window.cpp
+index f730d72..03a440e 100644
+--- a/opentrack/main-window.cpp
++++ b/opentrack/main-window.cpp
+@@ -982,6 +982,14 @@ bool main_window::maybe_hide_to_tray(QEvent* e)
+ }
+ 
+-void main_window::closeEvent(QCloseEvent*)
++void main_window::closeEvent(QCloseEvent* event)
+ {
++    if (work && tray_enabled())
++    {
++        event->ignore();
++        ensure_tray();
++        hide();
++        set_is_visible(*this, true);
++        return;
++    }
+     exit();
+ }
 diff --git a/tracker-easy/tracker-easy.h b/tracker-easy/tracker-easy.h
 index 4510fc7..c1f24c7 100644
 --- a/tracker-easy/tracker-easy.h
